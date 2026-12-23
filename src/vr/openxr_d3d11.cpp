@@ -1191,7 +1191,11 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
 
     XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
     XrFrameState fs{XR_TYPE_FRAME_STATE};
+    LARGE_INTEGER qpf{}, qt0{}, qt1{}, qt2{};
+    QueryPerformanceFrequency(&qpf);
+    QueryPerformanceCounter(&qt0);
     const XrResult wait_res = pfn_wait_frame_(session_, &fwi, &fs);
+    QueryPerformanceCounter(&qt1);
     if (XR_FAILED(wait_res)) {
         if (IsLostXrResult(wait_res)) {
             Log::Line("[openxr] xrWaitFrame failed (res=%d) - session lost; tearing down and retrying later",
@@ -1377,6 +1381,31 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
     }
 
     XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
+    QueryPerformanceCounter(&qt2);
+    {
+        // Frame pacing diagnostics: how long xrWaitFrame blocked vs the rest of the submit,
+        // and the runtime's display period. Logged every 2 s.
+        static double acc_wait = 0.0, acc_submit = 0.0, acc_period = 0.0;
+        static int acc_n = 0;
+        static ULONGLONG last_perf_log = 0;
+        const double to_ms = 1000.0 / static_cast<double>(qpf.QuadPart);
+        acc_wait += static_cast<double>(qt1.QuadPart - qt0.QuadPart) * to_ms;
+        acc_submit += static_cast<double>(qt2.QuadPart - qt1.QuadPart) * to_ms;
+        acc_period += static_cast<double>(fs.predictedDisplayPeriod) / 1.0e6;
+        ++acc_n;
+        const ULONGLONG now_tick = GetTickCount64();
+        if (last_perf_log == 0) last_perf_log = now_tick;
+        if (now_tick - last_perf_log >= 2000 && acc_n > 0) {
+            Log::Line("[perf] submits=%d (%.1f/s) avg xrWaitFrame=%.2f ms avg submit+blit=%.2f ms displayPeriod=%.2f ms (%.1f Hz) cinema=%d",
+                      acc_n, acc_n * 1000.0 / static_cast<double>(now_tick - last_perf_log),
+                      acc_wait / acc_n, acc_submit / acc_n, acc_period / acc_n,
+                      (acc_period > 0.0) ? 1000.0 * acc_n / acc_period : 0.0,
+                      use_cinema_quad ? 1 : 0);
+            acc_wait = acc_submit = acc_period = 0.0;
+            acc_n = 0;
+            last_perf_log = now_tick;
+        }
+    }
     fei.displayTime = fs.predictedDisplayTime;
     fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     fei.layerCount = layer_count;

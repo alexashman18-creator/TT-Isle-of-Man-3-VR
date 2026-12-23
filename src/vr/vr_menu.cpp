@@ -106,6 +106,7 @@ enum MenuItemId {
     ITEM_BAR_TWIST,
     ITEM_OVERRIDE_PAD,
     ITEM_SHARPEN,
+    ITEM_RENDER_SCALE,
     ITEM_SAVE,
     ITEM_COUNT
 };
@@ -255,6 +256,7 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
         case ITEM_BAR_TWIST: toggle_b(cfg.handlebar_twist_throttle); break;
         case ITEM_OVERRIDE_PAD: toggle_b(cfg.controller_override_real_pad); break;
         case ITEM_SHARPEN: adjust_f(cfg.sharpen_strength, 0.05f, 0.00f, 1.00f); break;
+        case ITEM_RENDER_SCALE: adjust_f(cfg.render_scale, 0.05f, 0.50f, 1.25f); break;
         case ITEM_SAVE:
             if (press_a) {
                 act.save_requested = true;
@@ -340,12 +342,13 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
         "HANDLEBAR TWIST THROTTLE",
         "OVERRIDE REAL GAMEPAD",
         "CAS SHARPENING",
+        "RENDER SCALE (RESOLUTION)",
         "SAVE TO TT3VR.INI",
     };
 
     char valbuf[64]{};
     const int start_y = 66;
-    const int row_h = 30;
+    const int row_h = 27;
 
     for (int i = 0; i < ITEM_COUNT; ++i) {
         const int ry = start_y + i * row_h;
@@ -410,6 +413,9 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 break;
             case ITEM_SHARPEN:
                 std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.sharpen_strength);
+                break;
+            case ITEM_RENDER_SCALE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f X >", cfg.render_scale);
                 break;
             case ITEM_SAVE:
                 std::snprintf(valbuf, sizeof(valbuf), "[ PRESS A ]");

@@ -14,8 +14,9 @@ constexpr const char* kDefaultVrIni =
     "; Hotkeys in-game:\n"
     ";   F8  = Open/Close In-Game VR Settings Menu (or click L3+R3 on Quest controllers)\n"
     ";   F10 = Recenter VR view & calibrate lean/handlebar neutral pose\n"
-    ";   F11 = Manual VR tracking override ON/OFF\n"
-    ";   F9  = Manual OpenXR projection override ON/OFF\n"
+    ";   F11 = Temporary stereo/cinema override; press again to resume auto switching\n"
+    ";        (the override also ends at the next menu/riding state change)\n"
+    ";   F9  = Disabled by default (projection override always on in stereo)\n"
     "\n"
     "[VR]\n"
     "Enabled=1\n"
@@ -45,7 +46,7 @@ constexpr const char* kDefaultVrIni =
     "; 1 = render TT3 natively at OpenXR per-eye resolution (Borderless/Windowed mode)\n"
     "ForceVrResolution=1\n"
     "; Multiplier on headset recommended per-eye resolution (1.0 = 1:1 native, e.g. 2688x2880)\n"
-    "RenderScale=1.00\n"
+    "RenderScale=0.75\n"
     "RenderWidth=0\n"
     "RenderHeight=0\n"
     "; 1 = single-pass AFR-safe FXAA in the VR blit shader\n"
@@ -161,11 +162,13 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.seat_offset_up = std::clamp(ReadFloat(L"VR", L"SeatOffsetUp", 0.0f, p), -0.40f, 0.40f);
     c.seat_offset_right = std::clamp(ReadFloat(L"VR", L"SeatOffsetRight", 0.0f, p), -0.40f, 0.40f);
     c.override_projection = ReadIntHexOrDec(L"VR", L"OverrideProjection", 1, p) != 0;
+    c.allow_projection_toggle = ReadIntHexOrDec(L"VR", L"AllowProjectionToggle", 0, p) != 0;
+    c.auto_switch_menu_blocks_vr = ReadIntHexOrDec(L"VR", L"AutoSwitchMenuBlocksVr", 0, p) != 0;
     c.carry_helmet = ReadIntHexOrDec(L"VR", L"CarryHelmet", 1, p) != 0;
     c.disable_game_vsync = ReadIntHexOrDec(L"VR", L"DisableGameVSync", 1, p) != 0;
 
     c.force_vr_resolution = ReadIntHexOrDec(L"VR", L"ForceVrResolution", 1, p) != 0;
-    c.render_scale = std::clamp(ReadFloat(L"VR", L"RenderScale", 1.0f, p), 0.5f, 1.5f);
+    c.render_scale = std::clamp(ReadFloat(L"VR", L"RenderScale", 0.75f, p), 0.5f, 1.5f);
     c.render_width = std::clamp(ReadIntHexOrDec(L"VR", L"RenderWidth", 0, p), 0, 4096);
     c.render_height = std::clamp(ReadIntHexOrDec(L"VR", L"RenderHeight", 0, p), 0, 4096);
     c.fxaa_enabled = ReadIntHexOrDec(L"VR", L"FXAA", 1, p) != 0;
@@ -222,6 +225,7 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteFloat(L"VR", L"SeatOffsetRight", c.seat_offset_right, p);
     WriteInt(L"VR", L"FXAA", c.fxaa_enabled ? 1 : 0, p);
     WriteFloat(L"VR", L"Sharpen", c.sharpen_strength, p);
+    WriteFloat(L"VR", L"RenderScale", c.render_scale, p);
 
     WriteInt(L"Controller", L"Enabled", c.controller_enabled ? 1 : 0, p);
     WriteInt(L"Controller", L"OverrideRealPad", c.controller_override_real_pad ? 1 : 0, p);

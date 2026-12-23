@@ -17,12 +17,14 @@ struct VrConfig {
     float seat_offset_up = 0.0f;        // Metres up (+ = higher)
     float seat_offset_right = 0.0f;     // Metres right (+ = right)
     bool override_projection = true;
+    bool allow_projection_toggle = false;  // debug: let F9 turn the OpenXR projection off
+    bool auto_switch_menu_blocks_vr = false; // treat GetCurrentMenu()!=0 as "not riding"
     bool carry_helmet = true;
     bool disable_game_vsync = true;
 
     // Resolution & image clarity (VR sharpness)
     bool force_vr_resolution = true;
-    float render_scale = 1.0f;
+    float render_scale = 0.75f;
     int render_width = 0;
     int render_height = 0;
     bool fxaa_enabled = true;

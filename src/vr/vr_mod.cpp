@@ -164,6 +164,8 @@ bool IsTargetGameProcess() {
     return _wcsicmp(name.c_str(), L"TT3.exe") == 0;
 }
 
+void SetVrCameraEnabled(bool on, const char* why);
+
 void PollHotkeys() {
     const bool rec = (GetAsyncKeyState(g_cfg.recenter_key_vk) & 0x8000) != 0;
     const int trk_vk = g_cfg.tracking_toggle_key_vk;
@@ -179,13 +181,28 @@ void PollHotkeys() {
         Log::Line("[hotkey] Recenter & steering calibration requested");
     }
     if (trk && !g_prev_tracking_toggle) {
-        const bool next = !g_vr_camera_enabled.load();
-        g_manual_override_active.store(true);
-        g_vr_camera_enabled.store(next);
-        Log::Line("[hotkey] Manual tracking toggle (VK 0x%X) -> VR camera tracking: %s (manual override)",
-                  trk_vk, next ? "ON" : "OFF");
+        if (g_cfg.auto_switch_vr && g_manual_override_active.load()) {
+            // Second press: hand control back to auto switching.
+            g_manual_override_active.store(false);
+            SetVrCameraEnabled(g_last_auto_gameplay, "f11_resume_auto");
+            if (!g_last_auto_gameplay) g_vr_camera_enabled.store(false);
+            Log::Line("[hotkey] F11 (VK 0x%X) -> manual override released, AUTO switching resumed (state=%s)",
+                      trk_vk, g_last_auto_gameplay ? "STEREO 3D VR" : "CINEMA QUAD 2D");
+        } else {
+            const bool next = !g_vr_camera_enabled.load();
+            if (g_cfg.auto_switch_vr) g_manual_override_active.store(true);
+            SetVrCameraEnabled(next, "f11");
+            if (!next) g_vr_camera_enabled.store(false);
+            Log::Line("[hotkey] F11 (VK 0x%X) -> VR camera tracking: %s (%s)",
+                      trk_vk, next ? "ON" : "OFF",
+                      g_cfg.auto_switch_vr ? "temporary override until the next menu/riding change or another F11 press"
+                                           : "manual");
+        }
     }
-    if (prj && !g_prev_projection_toggle) {
+    if (prj && !g_prev_projection_toggle && !g_cfg.allow_projection_toggle) {
+        g_override_proj.store(true);
+        Log::Line("[hotkey] F9 ignored: projection override stays ON (set AllowProjectionToggle=1 for debug toggling)");
+    } else if (prj && !g_prev_projection_toggle) {
         const bool next = !g_override_proj.load();
         g_override_proj.store(next);
         Log::Line("[hotkey] Projection toggle (VK 0x%X) -> OpenXR projection override: %s",
@@ -239,8 +256,11 @@ std::uintptr_t PlayerGraphicsCamera() {
     std::uintptr_t players = 0;
     if (!SafeRead(engine + g_offsets.engine_player_count, count) || count <= 0) return 0;
     if (!SafeRead(engine + g_offsets.engine_players, players) || players == 0) return 0;
-    std::uintptr_t player0 = 0;
-    if (!SafeRead(players, player0) || player0 == 0) return 0;
+    // engine+0x3F0 points to an INLINE array of Player structs (stride 0x280, see
+    // KTUGameEngine::GetPlayerStruct), so player 0 IS `players`. The previous code
+    // dereferenced it once more, reading the struct's first qword (a flag byte) as a
+    // pointer, so the player camera was never found and auto-VR never saw "riding".
+    const std::uintptr_t player0 = players;
     std::uintptr_t ktu_cam = 0;
     if (!SafeRead(player0 + g_offsets.player_camera, ktu_cam) || ktu_cam == 0) return 0;
     std::uintptr_t gfx_cam = 0;
@@ -248,56 +268,165 @@ std::uintptr_t PlayerGraphicsCamera() {
     return gfx_cam;
 }
 
-// Determines whether the player is actively riding in gameplay (vs main menu, pause menu, loading, replay).
-bool DetectGameplayState(std::uintptr_t cam_addr, const char*& out_reason) {
-    // 1. Check KTUGuiManager (menu open / paused)
+struct DetectInputs {
     std::uintptr_t gui_mgr = 0;
-    if (!SafeRead(g_gui_manager_static, gui_mgr) || gui_mgr == 0) {
-        out_reason = "no_gui_mgr";
-        return false;
-    }
     std::uintptr_t cur_menu = 0;
-    if (SafeRead(gui_mgr + g_offsets.gui_current_menu, cur_menu) && cur_menu != 0) {
-        out_reason = "menu_open";
-        return false;
-    }
-    std::uint8_t gui_paused = 0;
-    if (SafeRead(gui_mgr + g_offsets.gui_is_paused, gui_paused) && gui_paused != 0) {
-        out_reason = "game_paused";
-        return false;
-    }
-
-    // 2. Check PlayAll::GameEngine (app paused / loading screen active)
+    int gui_paused = -1;
     std::uintptr_t pa_engine = 0;
-    if (SafeRead(g_playall_engine_static, pa_engine) && pa_engine != 0) {
-        std::uint8_t app_paused = 0;
-        if (SafeRead(pa_engine + g_offsets.engine_app_paused, app_paused) && app_paused != 0) {
-            out_reason = "app_paused";
-            return false;
+    int app_paused = -1;
+    std::uintptr_t loading = 0;
+    int loading_active = -1;
+    std::int32_t player_count = -1;
+    std::uintptr_t ktu_cam = 0;
+    std::uintptr_t player_cam = 0;
+    std::uintptr_t main_cam = 0;      // last main-view camera passed to InitFromCamera
+    int main_view_seen = 0;
+    ULONGLONG last_main_view_tick = 0;
+};
+DetectInputs g_det{};
+std::uintptr_t g_last_main_view_cam = 0;
+ULONGLONG g_last_main_view_tick = 0;
+
+std::uintptr_t PlayerKtuCamera() {
+    std::uintptr_t engine = 0;
+    if (!SafeRead(g_game_engine_static, engine) || engine == 0) return 0;
+    std::int32_t count = 0;
+    std::uintptr_t players = 0;
+    if (!SafeRead(engine + g_offsets.engine_player_count, count) || count <= 0) return 0;
+    if (!SafeRead(engine + g_offsets.engine_players, players) || players == 0) return 0;
+    std::uintptr_t ktu_cam = 0;
+    SafeRead(players + g_offsets.player_camera, ktu_cam);
+    return ktu_cam;
+}
+
+// Determines whether the player is actively riding in gameplay (vs main menu, pause menu, loading, replay).
+// Riding = player graphics camera exists AND it was the camera used by the main view recently,
+//          AND not paused (GUI pause or engine pause) AND loading screen not active.
+// GetCurrentMenu is logged but only blocks VR if AutoSwitchMenuBlocksVr=1 (unverified whether it
+// stays null during riding).
+bool DetectGameplayState(const char*& out_reason) {
+    DetectInputs d{};
+    d.main_cam = g_last_main_view_cam;
+    d.last_main_view_tick = g_last_main_view_tick;
+    const ULONGLONG now = GetTickCount64();
+    d.main_view_seen = (g_last_main_view_tick != 0 && now - g_last_main_view_tick < 500) ? 1 : 0;
+
+    bool riding = true;
+    const char* reason = "riding_gameplay";
+    auto fail = [&](const char* r) { if (riding) { riding = false; reason = r; } };
+
+    if (SafeRead(g_gui_manager_static, d.gui_mgr) && d.gui_mgr != 0) {
+        SafeRead(d.gui_mgr + g_offsets.gui_current_menu, d.cur_menu);
+        std::uint8_t v = 0;
+        if (SafeRead(d.gui_mgr + g_offsets.gui_is_paused, v)) d.gui_paused = v;
+    }
+    if (SafeRead(g_playall_engine_static, d.pa_engine) && d.pa_engine != 0) {
+        std::uint8_t v = 0;
+        if (SafeRead(d.pa_engine + g_offsets.engine_app_paused, v)) d.app_paused = v;
+        if (SafeRead(d.pa_engine + g_offsets.engine_loading_screen, d.loading) && d.loading != 0) {
+            std::uint8_t la = 0;
+            if (SafeRead(d.loading + g_offsets.loading_screen_active, la)) d.loading_active = la;
         }
-        std::uintptr_t loading = 0;
-        if (SafeRead(pa_engine + g_offsets.engine_loading_screen, loading) && loading != 0) {
-            std::uint8_t loading_active = 0;
-            if (SafeRead(loading + g_offsets.loading_screen_active, loading_active) && loading_active != 0) {
-                out_reason = "loading_screen";
-                return false;
+    }
+    {
+        std::uintptr_t engine = 0;
+        if (SafeRead(g_game_engine_static, engine) && engine != 0) {
+            SafeRead(engine + g_offsets.engine_player_count, d.player_count);
+        }
+    }
+    d.ktu_cam = PlayerKtuCamera();
+    d.player_cam = PlayerGraphicsCamera();
+
+    if (d.gui_mgr == 0) fail("no_gui_mgr");
+    if (d.gui_paused > 0) fail("game_paused");
+    if (d.app_paused > 0) fail("app_paused");
+    if (d.loading_active > 0) fail("loading_screen");
+    if (g_cfg.auto_switch_menu_blocks_vr && d.cur_menu != 0) fail("menu_open");
+    if (d.player_cam == 0) fail("no_player_cam");
+    if (!d.main_view_seen) fail("no_recent_main_view");
+    else if (d.player_cam != 0 && d.main_cam != d.player_cam) fail("non_player_cam");
+
+    g_det = d;
+    out_reason = reason;
+    return riding;
+}
+
+void LogDetectDiagnostics(bool gameplay, const char* reason, bool changed) {
+    static ULONGLONG last_tick = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (!changed && now - last_tick < 2000) return;
+    last_tick = now;
+    const DetectInputs& d = g_det;
+    Log::Line("[detect] %s riding=%d reason=%s | gui=%p curMenu=%p guiPaused=%d | paEng=%p appPaused=%d loading=%p loadingActive=%d"
+              " | players=%d ktuCam=%p playerGfxCam=%p mainViewCam=%p mainViewRecent=%d | auto=%d override=%d vrCam=%d",
+              changed ? "CHANGE" : "tick",
+              gameplay ? 1 : 0, reason,
+              reinterpret_cast<void*>(d.gui_mgr), reinterpret_cast<void*>(d.cur_menu), d.gui_paused,
+              reinterpret_cast<void*>(d.pa_engine), d.app_paused,
+              reinterpret_cast<void*>(d.loading), d.loading_active,
+              d.player_count, reinterpret_cast<void*>(d.ktu_cam), reinterpret_cast<void*>(d.player_cam),
+              reinterpret_cast<void*>(d.main_cam), d.main_view_seen,
+              g_cfg.auto_switch_vr ? 1 : 0, g_manual_override_active.load() ? 1 : 0,
+              g_vr_camera_enabled.load() ? 1 : 0);
+}
+
+void SetVrCameraEnabled(bool on, const char* why) {
+    const bool prev = g_vr_camera_enabled.exchange(on);
+    if (on) {
+        // Entering stereo always uses the OpenXR per-eye projection (otherwise: double image).
+        if (!g_override_proj.exchange(true)) {
+            Log::Line("[vr] Projection override forced ON for stereo (%s)", why);
+        }
+        if (!prev) {
+            if (!g_recentered_in_gameplay) {
+                g_recenter_requested.store(true);
+                g_recentered_in_gameplay = true;
             }
+            g_focus_requested.store(true);
         }
     }
+}
 
-    // 3. Check player graphics camera (must exist and match active main camera)
-    const std::uintptr_t player_cam = PlayerGraphicsCamera();
-    if (player_cam == 0) {
-        out_reason = "no_player_cam";
-        return false;
-    }
-    if (cam_addr != 0 && cam_addr != player_cam) {
-        out_reason = "non_player_cam";
-        return false;
-    }
+// Runs once per Present while the VR session runs.
+void UpdateAutoSwitch() {
+    const char* reason = "?";
+    const bool raw = DetectGameplayState(reason);
 
-    out_reason = "riding_gameplay";
-    return true;
+    // Debounce: a new state must be stable for a short time before it is applied.
+    static bool stable = false;
+    static bool candidate = false;
+    static ULONGLONG candidate_since = 0;
+    const ULONGLONG now = GetTickCount64();
+    bool changed = false;
+    if (raw != candidate) {
+        candidate = raw;
+        candidate_since = now;
+    }
+    if (candidate != stable) {
+        const ULONGLONG need = candidate ? 250 : 150;  // enter VR after 250 ms stable, leave after 150 ms
+        if (now - candidate_since >= need) {
+            stable = candidate;
+            changed = true;
+        }
+    }
+    g_last_state_reason = reason;
+
+    if (changed) {
+        g_last_auto_gameplay = stable;
+        if (g_manual_override_active.load()) {
+            g_manual_override_active.store(false);
+            Log::Line("[auto] Game state changed -> manual F11 override released, auto mode resumed");
+        }
+        if (g_cfg.auto_switch_vr) {
+            SetVrCameraEnabled(stable, "auto");
+            Log::Line("[auto] State -> %s (reason=%s)", stable ? "STEREO 3D VR" : "CINEMA QUAD 2D", reason);
+        }
+    } else if (g_cfg.auto_switch_vr && !g_manual_override_active.load()
+               && g_vr_camera_enabled.load() != stable) {
+        // e.g. auto mode re-enabled from the VR menu
+        SetVrCameraEnabled(stable, "auto_resync");
+    }
+    LogDetectDiagnostics(stable, reason, changed);
 }
 
 void UpdateRecenterIfNeeded(const EyePoseState views[2]) {
@@ -376,25 +505,8 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
     const auto cam_addr = reinterpret_cast<std::uintptr_t>(camera);
     if (!IsMainView(view_addr, cam_addr)) return;
 
-    // Auto-switch between 2D Cinema Quad (menus/pause/loading/replays) and Stereo 3D VR (riding)
-    const char* reason = "manual";
-    const bool gameplay = DetectGameplayState(cam_addr, reason);
-    g_last_state_reason = reason;
-    if (g_cfg.auto_switch_vr && !g_manual_override_active.load()) {
-        if (gameplay != g_last_auto_gameplay) {
-            g_last_auto_gameplay = gameplay;
-            g_vr_camera_enabled.store(gameplay);
-            Log::Line("[auto] State -> %s (reason=%s)",
-                      gameplay ? "STEREO 3D VR" : "CINEMA QUAD 2D", reason);
-            if (gameplay) {
-                if (!g_recentered_in_gameplay) {
-                    g_recenter_requested.store(true);
-                    g_recentered_in_gameplay = true;
-                }
-                g_focus_requested.store(true);
-            }
-        }
-    }
+    g_last_main_view_cam = cam_addr;
+    g_last_main_view_tick = GetTickCount64();
 
     if (!g_vr_camera_enabled.load()) return;
 
@@ -611,18 +723,8 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
         g_input.ReleaseVirtualPad();
     }
     if (g_xr.IsInitialized() && g_xr.IsSessionRunning()) {
-            // Update auto-state even when InitFromCamera didn't fire (e.g. 2D loading screens)
             const bool rendered_3d = g_main_view_rendered_this_frame.exchange(false);
-            if (!rendered_3d && g_cfg.auto_switch_vr && !g_manual_override_active.load()) {
-                const char* reason = "no_3d_view";
-                DetectGameplayState(0, reason);
-                g_last_state_reason = reason;
-                if (g_last_auto_gameplay) {
-                    g_last_auto_gameplay = false;
-                    g_vr_camera_enabled.store(false);
-                    Log::Line("[auto] State -> CINEMA QUAD 2D (reason=%s)", reason);
-                }
-            }
+            UpdateAutoSwitch();
 
             // Controller state, VR Menu toggle (L3+R3), menu update, immersive steering & haptics
             const XrControllerState ctrl = g_xr.GetControllerState();
@@ -649,6 +751,13 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                 }
                 if (ma.config_changed) {
                     g_input.UpdateConfig(g_cfg);
+                    static float applied_scale = -1.0f;
+                    if (applied_scale < 0.0f) applied_scale = g_cfg.render_scale;
+                    if (std::fabs(applied_scale - g_cfg.render_scale) > 0.001f) {
+                        applied_scale = g_cfg.render_scale;
+                        g_vr_resize_triggered.store(false);  // Present re-checks size and calls SetDeviceResetNeeded
+                        Log::Line("[menu] RenderScale -> %.2f; render resolution will be re-applied", g_cfg.render_scale);
+                    }
                     if (g_cfg.auto_switch_vr) {
                         g_manual_override_active.store(false);
                     }
@@ -795,7 +904,7 @@ DWORD WINAPI InitThread(LPVOID) {
     g_cfg = LoadOrCreateVrConfig(g_exe_dir + L"\\TT3VR.ini");
     // When AutoSwitchVrMode=1, start in 2D Cinema Quad (VR camera OFF) until riding gameplay loads!
     g_vr_camera_enabled.store(!g_cfg.auto_switch_vr && g_cfg.enabled);
-    g_override_proj.store(g_cfg.override_projection);
+    g_override_proj.store(g_cfg.allow_projection_toggle ? g_cfg.override_projection : true);
     g_input.UpdateConfig(g_cfg);
 
     Log::Line("[config] Enabled=%d AutoSwitch=%d WorldScale=%.2f IPDScale=%.2f FovMul=%.2f Seat=(%.2f,%.2f,%.2f) ForceVrRes=%d RenderScale=%.2f FXAA=%d Sharpen=%.2f",
