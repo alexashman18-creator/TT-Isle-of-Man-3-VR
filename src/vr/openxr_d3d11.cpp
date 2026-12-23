@@ -3,6 +3,7 @@
 
 #include "vr/openxr_d3d11.h"
 
+#include <cstdio>
 #include <cstring>
 #include "logging.h"
 
@@ -339,15 +340,78 @@ bool OpenXrD3D11::CreateBlitPipeline() {
     return blit_vs_ && blit_ps_ && blit_sampler_ && blit_rs_ && blit_dss_ && blit_bs_ && blit_cb_;
 }
 
-bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, ID3D11DeviceContext* context) {
-    if (initialized_ || failed_permanently_) return initialized_;
-    device_ = device;
-    context_ = context;
 
-    if (!LoadLoaderAndProcs(exe_dir)) {
-        failed_permanently_ = true;
-        return false;
+namespace {
+
+// Failures that will never succeed on retry (bad install / incompatible runtime).
+bool IsPermanentXrFailure(XrResult r) {
+    return r == XR_ERROR_API_VERSION_UNSUPPORTED || r == XR_ERROR_EXTENSION_NOT_PRESENT
+        || r == XR_ERROR_API_LAYER_NOT_PRESENT || r == XR_ERROR_FUNCTION_UNSUPPORTED;
+}
+
+
+// Errors from frame calls that mean the session/instance is gone.
+bool IsLostXrResult(XrResult r) {
+    return r == XR_ERROR_SESSION_LOST || r == XR_ERROR_INSTANCE_LOST || r == XR_ERROR_HANDLE_INVALID;
+}
+
+constexpr ULONGLONG kXrRetryIntervalMs = 2000;
+constexpr ULONGLONG kXrRetryLogIntervalMs = 30000;
+
+}  // namespace
+
+bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, ID3D11DeviceContext* context) {
+    if (initialized_) return true;
+    if (failed_permanently_) return false;
+
+    const ULONGLONG now = GetTickCount64();
+    if (next_retry_tick_ != 0 && now < next_retry_tick_) return false;
+    next_retry_tick_ = now + kXrRetryIntervalMs;
+
+    if (device) device_ = device;
+    if (context) context_ = context;
+    if (!device_ || !context_) return false;
+
+    if (!loader_loaded_) {
+        if (!LoadLoaderAndProcs(exe_dir)) {
+            failed_permanently_ = true;
+            return false;
+        }
+        loader_loaded_ = true;
     }
+
+    if (instance_ == XR_NULL_HANDLE || !procs_loaded_) {
+        if (!CreateInstanceAndLoadProcs()) return false;
+    }
+
+    return TryFinishSetup();
+}
+
+void OpenXrD3D11::NoteRetryableFailure(const char* what, XrResult r) {
+    const ULONGLONG now = GetTickCount64();
+    ++retry_count_;
+    next_retry_tick_ = now + kXrRetryIntervalMs;
+    if (!logged_wait_) {
+        logged_wait_ = true;
+        last_wait_log_tick_ = now;
+        Log::Line("[openxr] %s failed (res=%d) - headset/runtime not ready yet; the game stays in normal desktop mode "
+                  "and the mod will retry every %llu s (this is logged again every %llu s)",
+                  what, static_cast<int>(r),
+                  static_cast<unsigned long long>(kXrRetryIntervalMs / 1000),
+                  static_cast<unsigned long long>(kXrRetryLogIntervalMs / 1000));
+    } else if (now - last_wait_log_tick_ >= kXrRetryLogIntervalMs) {
+        last_wait_log_tick_ = now;
+        Log::Line("[openxr] Still waiting for the VR headset: %s failed (res=%d), %u attempts so far",
+                  what, static_cast<int>(r), retry_count_);
+    }
+}
+
+bool OpenXrD3D11::CreateInstanceAndLoadProcs() {
+    if (instance_ != XR_NULL_HANDLE && pfn_destroy_instance_) {
+        pfn_destroy_instance_(instance_);
+    }
+    instance_ = XR_NULL_HANDLE;
+    procs_loaded_ = false;
 
     const char* exts[] = { XR_KHR_D3D11_ENABLE_EXTENSION_NAME };
     XrInstanceCreateInfo ici{XR_TYPE_INSTANCE_CREATE_INFO};
@@ -360,17 +424,23 @@ bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, 
     ici.enabledExtensionNames = exts;
 
     XrResult r = pfn_create_instance_(&ici, &instance_);
-    if (XR_FAILED(r)) {
-        Log::Line("[openxr] xrCreateInstance failed (res=%d) - is Virtual Desktop / SteamVR running?", static_cast<int>(r));
-        failed_permanently_ = true;
+    if (XR_FAILED(r) || instance_ == XR_NULL_HANDLE) {
+        instance_ = XR_NULL_HANDLE;
+        if (IsPermanentXrFailure(r)) {
+            Log::Line("[openxr] xrCreateInstance failed permanently (res=%d)", static_cast<int>(r));
+            failed_permanently_ = true;
+        } else {
+            NoteRetryableFailure("xrCreateInstance (is Virtual Desktop / SteamVR running?)", r);
+        }
         return false;
     }
 
+    bool missing = false;
 #define LOAD_XR(name, member) \
+    member = nullptr; \
     if (XR_FAILED(pfn_get_proc_(instance_, #name, reinterpret_cast<PFN_xrVoidFunction*>(&member))) || !member) { \
         Log::Line("[openxr] ERROR: failed to resolve %s", #name); \
-        failed_permanently_ = true; \
-        return false; \
+        missing = true; \
     }
 
     LOAD_XR(xrDestroyInstance, pfn_destroy_instance_);
@@ -400,6 +470,7 @@ bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, 
 #undef LOAD_XR
 
 #define LOAD_XR_OPT(name, member) \
+    member = nullptr; \
     pfn_get_proc_(instance_, #name, reinterpret_cast<PFN_xrVoidFunction*>(&member))
     LOAD_XR_OPT(xrStringToPath, pfn_string_to_path_);
     LOAD_XR_OPT(xrCreateActionSet, pfn_create_action_set_);
@@ -418,6 +489,14 @@ bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, 
     LOAD_XR_OPT(xrStopHapticFeedback, pfn_stop_haptic_);
 #undef LOAD_XR_OPT
 
+    if (missing) {
+        if (pfn_destroy_instance_) pfn_destroy_instance_(instance_);
+        instance_ = XR_NULL_HANDLE;
+        failed_permanently_ = true;
+        return false;
+    }
+    procs_loaded_ = true;
+
     XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
     if (XR_SUCCEEDED(pfn_get_instance_props_(instance_, &ip))) {
         Log::Line("[openxr] Runtime: %s (v%u.%u.%u)", ip.runtimeName,
@@ -425,15 +504,32 @@ bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, 
                   XR_VERSION_MINOR(ip.runtimeVersion),
                   XR_VERSION_PATCH(ip.runtimeVersion));
     }
+    return true;
+}
 
+bool OpenXrD3D11::TryFinishSetup() {
     XrSystemGetInfo sgi{XR_TYPE_SYSTEM_GET_INFO};
     sgi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
-    r = pfn_get_system_(instance_, &sgi, &system_id_);
-    if (XR_FAILED(r)) {
-        Log::Line("[openxr] xrGetSystem failed (res=%d) - headset not detected", static_cast<int>(r));
-        failed_permanently_ = true;
+    system_id_ = XR_NULL_SYSTEM_ID;
+    XrResult r = pfn_get_system_(instance_, &sgi, &system_id_);
+    if (XR_FAILED(r) || system_id_ == XR_NULL_SYSTEM_ID) {
+        if (r == XR_ERROR_INSTANCE_LOST) {
+            // Instance is dead; recreate it on the next retry.
+            if (pfn_destroy_instance_) pfn_destroy_instance_(instance_);
+            instance_ = XR_NULL_HANDLE;
+            procs_loaded_ = false;
+        }
+        NoteRetryableFailure("xrGetSystem (headset not detected)", XR_FAILED(r) ? r : XR_ERROR_FORM_FACTOR_UNAVAILABLE);
         return false;
     }
+
+    // From here on, any failure tears down the partial session and retries later.
+    auto fail_setup = [&](const char* what, XrResult res) -> bool {
+        const bool instance_lost = (res == XR_ERROR_INSTANCE_LOST);
+        TearDownXr(instance_lost, false);
+        NoteRetryableFailure(what, res);
+        return false;
+    };
 
     XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES};
     if (XR_SUCCEEDED(pfn_get_system_props_(instance_, system_id_, &sp))) {
@@ -441,25 +537,24 @@ bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, 
     }
 
     uint32_t view_count = 0;
-    pfn_enum_view_cfg_(instance_, system_id_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &view_count, nullptr);
+    r = pfn_enum_view_cfg_(instance_, system_id_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &view_count, nullptr);
+    if (XR_FAILED(r)) return fail_setup("xrEnumerateViewConfigurationViews", r);
     if (view_count < 2) {
         Log::Line("[openxr] ERROR: expected 2 stereo views, got %u", view_count);
+        TearDownXr(false, false);
         failed_permanently_ = true;
         return false;
     }
     std::vector<XrViewConfigurationView> vcfg(view_count, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
-    pfn_enum_view_cfg_(instance_, system_id_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, view_count, &view_count, vcfg.data());
+    r = pfn_enum_view_cfg_(instance_, system_id_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, view_count, &view_count, vcfg.data());
+    if (XR_FAILED(r)) return fail_setup("xrEnumerateViewConfigurationViews", r);
     rec_width_ = vcfg[0].recommendedImageRectWidth;
     rec_height_ = vcfg[0].recommendedImageRectHeight;
     Log::Line("[openxr] Recommended per-eye swapchain size: %ux%u", rec_width_, rec_height_);
 
     XrGraphicsRequirementsD3D11KHR reqs{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
     r = pfn_get_d3d11_reqs_(instance_, system_id_, &reqs);
-    if (XR_FAILED(r)) {
-        Log::Line("[openxr] ERROR: xrGetD3D11GraphicsRequirementsKHR failed (res=%d)", static_cast<int>(r));
-        failed_permanently_ = true;
-        return false;
-    }
+    if (XR_FAILED(r)) return fail_setup("xrGetD3D11GraphicsRequirementsKHR", r);
 
     XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
     binding.device = device_;
@@ -467,22 +562,22 @@ bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, 
     XrSessionCreateInfo sci{XR_TYPE_SESSION_CREATE_INFO};
     sci.next = &binding;
     sci.systemId = system_id_;
+    session_ = XR_NULL_HANDLE;
     r = pfn_create_session_(instance_, &sci, &session_);
     if (XR_FAILED(r)) {
-        Log::Line("[openxr] ERROR: xrCreateSession failed (res=%d)", static_cast<int>(r));
-        failed_permanently_ = true;
-        return false;
+        session_ = XR_NULL_HANDLE;
+        return fail_setup("xrCreateSession", r);
     }
 
     XrReferenceSpaceCreateInfo rsci{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     rsci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     rsci.poseInReferenceSpace.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
     rsci.poseInReferenceSpace.position = {0.0f, 0.0f, 0.0f};
+    local_space_ = XR_NULL_HANDLE;
     r = pfn_create_ref_space_(session_, &rsci, &local_space_);
     if (XR_FAILED(r)) {
-        Log::Line("[openxr] ERROR: xrCreateReferenceSpace failed (res=%d)", static_cast<int>(r));
-        failed_permanently_ = true;
-        return false;
+        local_space_ = XR_NULL_HANDLE;
+        return fail_setup("xrCreateReferenceSpace", r);
     }
 
     uint32_t fmt_count = 0;
@@ -519,20 +614,22 @@ found_fmt:
         scci.arraySize = 1;
         scci.mipCount = 1;
 
+        eyes_[eye].handle = XR_NULL_HANDLE;
         r = pfn_create_swapchain_(session_, &scci, &eyes_[eye].handle);
         if (XR_FAILED(r)) {
-            Log::Line("[openxr] ERROR: xrCreateSwapchain(eye %d) failed (res=%d)", eye, static_cast<int>(r));
-            failed_permanently_ = true;
-            return false;
+            eyes_[eye].handle = XR_NULL_HANDLE;
+            char msg[64];
+            std::snprintf(msg, sizeof(msg), "xrCreateSwapchain(eye %d)", eye);
+            return fail_setup(msg, r);
         }
 
         uint32_t img_count = 0;
         pfn_enum_sc_images_(eyes_[eye].handle, 0, &img_count, nullptr);
-        eyes_[eye].images.resize(img_count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+        eyes_[eye].images.assign(img_count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
         pfn_enum_sc_images_(eyes_[eye].handle, img_count, &img_count,
                             reinterpret_cast<XrSwapchainImageBaseHeader*>(eyes_[eye].images.data()));
 
-        eyes_[eye].rtvs.resize(img_count, nullptr);
+        eyes_[eye].rtvs.assign(img_count, nullptr);
         D3D11_RENDER_TARGET_VIEW_DESC rtv_desc{};
         rtv_desc.Format = static_cast<DXGI_FORMAT>(swapchain_format_);
         rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
@@ -541,25 +638,53 @@ found_fmt:
             if (FAILED(hr)) {
                 Log::Line("[dx11] ERROR: CreateRenderTargetView(eye %d img %u) failed hr=0x%08X",
                           eye, i, static_cast<unsigned>(hr));
-                failed_permanently_ = true;
-                return false;
+                return fail_setup("CreateRenderTargetView", XR_ERROR_RUNTIME_FAILURE);
             }
         }
+        eyes_[eye].has_submitted_once = false;
+        eyes_[eye].submitted_pose = EyePoseState{};
     }
 
-    if (!CreateBlitPipeline()) {
+    if (!blit_vs_ && !CreateBlitPipeline()) {
+        TearDownXr(false, false);
         failed_permanently_ = true;
         return false;
     }
 
     InitActions();
+    session_state_ = XR_SESSION_STATE_UNKNOWN;
+    session_running_ = false;
+    focus_just_entered_ = false;
+    latest_views_[0] = EyePoseState{};
+    latest_views_[1] = EyePoseState{};
+    {
+        std::lock_guard<std::mutex> lk(ctrl_mutex_);
+        ctrl_state_ = XrControllerState{};
+    }
     initialized_ = true;
-    Log::Line("[openxr] SUCCESS: OpenXR D3D11 session ready!");
+    if (retry_count_ > 0) {
+        Log::Line("[openxr] SUCCESS: OpenXR D3D11 session ready (headset became available after %u retr%s)!",
+                  retry_count_, retry_count_ == 1 ? "y" : "ies");
+    } else {
+        Log::Line("[openxr] SUCCESS: OpenXR D3D11 session ready!");
+    }
+    logged_wait_ = false;
+    retry_count_ = 0;
+    next_retry_tick_ = 0;
     return true;
+}
+
+bool OpenXrD3D11::ConsumeSessionLost() {
+    const bool v = session_lost_flag_;
+    session_lost_flag_ = false;
+    return v;
 }
 
 void OpenXrD3D11::PollEvents() {
     if (!initialized_) return;
+    bool lost = false;
+    bool instance_lost = false;
+    const char* lost_reason = "";
     XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
     while (pfn_poll_event_(instance_, &ev) == XR_SUCCESS) {
         if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
@@ -579,9 +704,28 @@ void OpenXrD3D11::PollEvents() {
                 session_running_ = false;
                 pfn_end_session_(session_);
                 Log::Line("[openxr] xrEndSession called");
+            } else if (session_state_ == XR_SESSION_STATE_LOSS_PENDING) {
+                session_running_ = false;
+                lost = true;
+                lost_reason = "session LOSS_PENDING";
+            } else if (session_state_ == XR_SESSION_STATE_EXITING) {
+                session_running_ = false;
+                lost = true;
+                lost_reason = "session EXITING";
             }
+        } else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
+            session_running_ = false;
+            lost = true;
+            instance_lost = true;
+            lost_reason = "INSTANCE_LOSS_PENDING";
         }
         ev = {XR_TYPE_EVENT_DATA_BUFFER};
+    }
+    if (lost) {
+        Log::Line("[openxr] %s - tearing down the OpenXR session; back to normal desktop rendering, "
+                  "will reconnect when the headset is available again", lost_reason);
+        TearDownXr(instance_lost, true);
+        next_retry_tick_ = GetTickCount64() + kXrRetryIntervalMs;
     }
 }
 
@@ -1047,10 +1191,28 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
 
     XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
     XrFrameState fs{XR_TYPE_FRAME_STATE};
-    if (XR_FAILED(pfn_wait_frame_(session_, &fwi, &fs))) return false;
+    const XrResult wait_res = pfn_wait_frame_(session_, &fwi, &fs);
+    if (XR_FAILED(wait_res)) {
+        if (IsLostXrResult(wait_res)) {
+            Log::Line("[openxr] xrWaitFrame failed (res=%d) - session lost; tearing down and retrying later",
+                      static_cast<int>(wait_res));
+            TearDownXr(wait_res == XR_ERROR_INSTANCE_LOST, true);
+            next_retry_tick_ = GetTickCount64() + kXrRetryIntervalMs;
+        }
+        return false;
+    }
 
     XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO};
-    if (XR_FAILED(pfn_begin_frame_(session_, &fbi))) return false;
+    const XrResult begin_res = pfn_begin_frame_(session_, &fbi);
+    if (XR_FAILED(begin_res)) {
+        if (IsLostXrResult(begin_res)) {
+            Log::Line("[openxr] xrBeginFrame failed (res=%d) - session lost; tearing down and retrying later",
+                      static_cast<int>(begin_res));
+            TearDownXr(begin_res == XR_ERROR_INSTANCE_LOST, true);
+            next_retry_tick_ = GetTickCount64() + kXrRetryIntervalMs;
+        }
+        return false;
+    }
 
     // Sync Quest 3 Touch controller actions & haptics
     SyncActions(fs.predictedDisplayTime);
@@ -1230,9 +1392,72 @@ bool OpenXrD3D11::GetLatestViews(EyePoseState out_views[2]) const {
     return true;
 }
 
+
+// Releases everything owned by the OpenXR session (and optionally the instance).
+// D3D11 blit pipeline and the backbuffer capture texture are kept for reuse.
+void OpenXrD3D11::TearDownXr(bool destroy_instance, bool lost) {
+    if (overlay_sc_ != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
+        pfn_destroy_swapchain_(overlay_sc_);
+    }
+    overlay_sc_ = XR_NULL_HANDLE;
+    overlay_images_.clear();
+    overlay_w_ = 0;
+    overlay_h_ = 0;
+
+    for (int e = 0; e < 2; ++e) {
+        for (auto*& rtv : eyes_[e].rtvs) SafeRelease(rtv);
+        eyes_[e].rtvs.clear();
+        eyes_[e].images.clear();
+        if (eyes_[e].handle != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
+            pfn_destroy_swapchain_(eyes_[e].handle);
+        }
+        eyes_[e].handle = XR_NULL_HANDLE;
+        eyes_[e].has_submitted_once = false;
+        eyes_[e].submitted_pose = EyePoseState{};
+    }
+    // Spaces and actions are children of the session / action set.
+    if (left_hand_space_ != XR_NULL_HANDLE && pfn_destroy_space_) pfn_destroy_space_(left_hand_space_);
+    left_hand_space_ = XR_NULL_HANDLE;
+    if (right_hand_space_ != XR_NULL_HANDLE && pfn_destroy_space_) pfn_destroy_space_(right_hand_space_);
+    right_hand_space_ = XR_NULL_HANDLE;
+    if (action_set_ != XR_NULL_HANDLE && pfn_destroy_action_set_) pfn_destroy_action_set_(action_set_);
+    action_set_ = XR_NULL_HANDLE;
+    if (local_space_ != XR_NULL_HANDLE && pfn_destroy_space_) pfn_destroy_space_(local_space_);
+    local_space_ = XR_NULL_HANDLE;
+    if (session_ != XR_NULL_HANDLE && pfn_destroy_session_) pfn_destroy_session_(session_);
+    session_ = XR_NULL_HANDLE;
+
+    if (destroy_instance && instance_ != XR_NULL_HANDLE && pfn_destroy_instance_) {
+        pfn_destroy_instance_(instance_);
+        instance_ = XR_NULL_HANDLE;
+        procs_loaded_ = false;
+    }
+    system_id_ = XR_NULL_SYSTEM_ID;
+
+    initialized_ = false;
+    session_running_ = false;
+    actions_ready_ = false;
+    session_state_ = XR_SESSION_STATE_UNKNOWN;
+    focus_just_entered_ = false;
+    latest_views_[0] = EyePoseState{};
+    latest_views_[1] = EyePoseState{};
+    {
+        std::lock_guard<std::mutex> lk(ctrl_mutex_);
+        ctrl_state_ = XrControllerState{};
+    }
+    haptic_left_amp_.store(0.0f);
+    haptic_right_amp_.store(0.0f);
+    prev_haptic_left_on_ = false;
+    prev_haptic_right_on_ = false;
+    if (lost) session_lost_flag_ = true;
+}
+
 void OpenXrD3D11::Shutdown() {
     SafeRelease(copy_srv_);
     SafeRelease(copy_tex_);
+    copy_w_ = 0;
+    copy_h_ = 0;
+    copy_fmt_ = DXGI_FORMAT_UNKNOWN;
     SafeRelease(blit_vs_);
     SafeRelease(blit_ps_);
     SafeRelease(blit_sampler_);
@@ -1241,47 +1466,7 @@ void OpenXrD3D11::Shutdown() {
     SafeRelease(blit_bs_);
     SafeRelease(blit_cb_);
 
-    if (overlay_sc_ != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
-        pfn_destroy_swapchain_(overlay_sc_);
-        overlay_sc_ = XR_NULL_HANDLE;
-    }
-    overlay_images_.clear();
-
-    for (int e = 0; e < 2; ++e) {
-        for (auto*& rtv : eyes_[e].rtvs) SafeRelease(rtv);
-        eyes_[e].rtvs.clear();
-        if (eyes_[e].handle != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
-            pfn_destroy_swapchain_(eyes_[e].handle);
-            eyes_[e].handle = XR_NULL_HANDLE;
-        }
-    }
-    if (left_hand_space_ != XR_NULL_HANDLE && pfn_destroy_space_) {
-        pfn_destroy_space_(left_hand_space_);
-        left_hand_space_ = XR_NULL_HANDLE;
-    }
-    if (right_hand_space_ != XR_NULL_HANDLE && pfn_destroy_space_) {
-        pfn_destroy_space_(right_hand_space_);
-        right_hand_space_ = XR_NULL_HANDLE;
-    }
-    if (action_set_ != XR_NULL_HANDLE && pfn_destroy_action_set_) {
-        pfn_destroy_action_set_(action_set_);
-        action_set_ = XR_NULL_HANDLE;
-    }
-    if (local_space_ != XR_NULL_HANDLE && pfn_destroy_space_) {
-        pfn_destroy_space_(local_space_);
-        local_space_ = XR_NULL_HANDLE;
-    }
-    if (session_ != XR_NULL_HANDLE && pfn_destroy_session_) {
-        pfn_destroy_session_(session_);
-        session_ = XR_NULL_HANDLE;
-    }
-    if (instance_ != XR_NULL_HANDLE && pfn_destroy_instance_) {
-        pfn_destroy_instance_(instance_);
-        instance_ = XR_NULL_HANDLE;
-    }
-    initialized_ = false;
-    session_running_ = false;
-    actions_ready_ = false;
+    TearDownXr(true, false);
+    next_retry_tick_ = 0;
 }
-
 }  // namespace tt3_vr

@@ -55,8 +55,15 @@ public:
     OpenXrD3D11() = default;
     ~OpenXrD3D11();
 
+    // Idempotent: may be called every frame. On transient failures (headset not yet
+    // detected, runtime not running, session setup failed) it returns false and retries
+    // on a throttled timer (every 2 s) on subsequent calls, until it succeeds.
     bool Initialize(const std::wstring& exe_dir, ID3D11Device* device, ID3D11DeviceContext* context);
     void Shutdown();
+
+    // Returns true once after the OpenXR session/instance was lost (e.g. Virtual Desktop
+    // disconnected) and torn down; the mod is then back in the retry loop.
+    bool ConsumeSessionLost();
 
     bool IsInitialized() const { return initialized_; }
     bool IsSessionRunning() const { return session_running_; }
@@ -95,6 +102,10 @@ public:
 
 private:
     bool LoadLoaderAndProcs(const std::wstring& exe_dir);
+    bool CreateInstanceAndLoadProcs();
+    bool TryFinishSetup();
+    void NoteRetryableFailure(const char* what, XrResult r);
+    void TearDownXr(bool destroy_instance, bool lost);
     bool CreateBlitPipeline();
     bool InitActions();
     void SyncActions(XrTime predicted_display_time);
@@ -214,6 +225,13 @@ private:
     bool session_running_ = false;
     bool focus_just_entered_ = false;
     bool failed_permanently_ = false;
+    bool loader_loaded_ = false;
+    bool procs_loaded_ = false;
+    ULONGLONG next_retry_tick_ = 0;
+    ULONGLONG last_wait_log_tick_ = 0;
+    bool logged_wait_ = false;
+    uint32_t retry_count_ = 0;
+    bool session_lost_flag_ = false;
 
     // Blit pipeline resources
     ID3D11VertexShader* blit_vs_ = nullptr;

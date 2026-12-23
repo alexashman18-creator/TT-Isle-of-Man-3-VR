@@ -314,6 +314,13 @@ void VrInput::CalibrateNeutral(const Quat& hmd_rel_q,
               g_lean_ref_roll_deg, g_bar_ref_yaw_deg, g_bar_ref_twist_deg);
 }
 
+void VrInput::ReleaseVirtualPad() {
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    g_ctrl_active = false;
+    g_suppress_game = false;
+    g_virtual_pad = XINPUT_GAMEPAD{};
+}
+
 void VrInput::UpdateFrame(const XrControllerState& ctrl,
                           const Quat& hmd_rel_q,
                           const Vec3& hmd_rel_p,

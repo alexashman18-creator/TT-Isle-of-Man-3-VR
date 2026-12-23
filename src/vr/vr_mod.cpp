@@ -587,7 +587,30 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
         if (g_focus_requested.exchange(false)) {
             EnsureGameWindowFocus("auto_or_recenter");
         }
-        if (g_xr.IsSessionRunning()) {
+    }
+    if (g_xr.ConsumeSessionLost()) {
+        // OpenXR session/instance lost (e.g. Virtual Desktop disconnected): drop back to
+        // normal desktop rendering and let the real gamepad through until VR reconnects.
+        g_input.ReleaseVirtualPad();
+        if (g_menu.IsOpen()) g_menu.Toggle(nullptr);
+        g_main_view_rendered_this_frame.store(false);
+        g_vr_resize_triggered.store(false);
+        g_last_auto_gameplay = false;
+        g_was_cinema_mode = true;
+        g_has_reference = false;
+        g_recentered_in_gameplay = false;
+        if (g_cfg.auto_switch_vr) {
+            g_manual_override_active.store(false);
+            g_vr_camera_enabled.store(false);
+        }
+        Log::Line("[vr] OpenXR session lost; rendering normally to the desktop until the headset reconnects");
+    }
+    if (!g_xr.IsSessionRunning()) {
+        // No running VR session (headset not detected yet, or session stopped): make sure
+        // stale Quest controller / menu-suppression state never blocks the real gamepad.
+        g_input.ReleaseVirtualPad();
+    }
+    if (g_xr.IsInitialized() && g_xr.IsSessionRunning()) {
             // Update auto-state even when InitFromCamera didn't fire (e.g. 2D loading screens)
             const bool rendered_3d = g_main_view_rendered_this_frame.exchange(false);
             if (!rendered_3d && g_cfg.auto_switch_vr && !g_manual_override_active.load()) {
@@ -700,7 +723,6 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                 effective_sync = 0;
             }
         }
-    }
 
     const HRESULT hr = g_orig_present(pSwapChain, effective_sync, Flags);
     t_in_present = false;
