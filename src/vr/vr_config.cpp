@@ -283,6 +283,47 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.hands_snap_to_bars = ReadIntHexOrDec(L"Hands", L"HandsSnapToBars", 1, p) != 0;
     AppendIfMissing(L"Hands", L"HandsSnapToBars", L"1", p);
 
+    // [Arms]
+    c.arms_visible = ReadIntHexOrDec(L"Arms", L"ArmsVisible", 1, p) != 0;
+    AppendIfMissing(L"Arms", L"ArmsVisible", L"1", p);
+    {
+        std::string am = ReadStr(L"Arms", L"ArmMode", "free", p);
+        for (auto& ch : am) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        c.arm_mode = (am == "snap" || am == "1") ? 1 : 0;
+        AppendIfMissing(L"Arms", L"ArmMode", L"free", p);
+    }
+    c.grab_bars = ReadIntHexOrDec(L"Arms", L"GrabBars", 0, p) != 0;
+    AppendIfMissing(L"Arms", L"GrabBars", L"0", p);
+    c.grab_radius = std::clamp(ReadFloat(L"Arms", L"GrabRadius", 0.15f, p), 0.05f, 0.40f);
+    AppendIfMissing(L"Arms", L"GrabRadius", L"0.15", p);
+    c.shoulder_width = std::clamp(ReadFloat(L"Arms", L"ShoulderWidth", 0.38f, p), 0.20f, 0.60f);
+    AppendIfMissing(L"Arms", L"ShoulderWidth", L"0.38", p);
+    c.shoulder_drop = std::clamp(ReadFloat(L"Arms", L"ShoulderDrop", 0.22f, p), 0.05f, 0.45f);
+    AppendIfMissing(L"Arms", L"ShoulderDrop", L"0.22", p);
+    c.shoulder_back = std::clamp(ReadFloat(L"Arms", L"ShoulderBack", 0.08f, p), -0.10f, 0.30f);
+    AppendIfMissing(L"Arms", L"ShoulderBack", L"0.08", p);
+    c.arm_length_scale = std::clamp(ReadFloat(L"Arms", L"ArmLengthScale", 1.0f, p), 0.70f, 1.40f);
+    AppendIfMissing(L"Arms", L"ArmLengthScale", L"1.00", p);
+    c.grab_steer_sensitivity = std::clamp(ReadFloat(L"Arms", L"GrabSteerSensitivity", 1.0f, p), 0.25f, 3.00f);
+    AppendIfMissing(L"Arms", L"GrabSteerSensitivity", L"1.00", p);
+    c.grab_steer_range_deg = std::clamp(ReadFloat(L"Arms", L"GrabSteerRangeDeg", 30.0f, p), 10.0f, 90.0f);
+    AppendIfMissing(L"Arms", L"GrabSteerRangeDeg", L"30.0", p);
+    c.grab_twist_throttle = ReadIntHexOrDec(L"Arms", L"GrabTwistThrottle", 0, p) != 0;
+    AppendIfMissing(L"Arms", L"GrabTwistThrottle", L"0", p);
+    c.grab_rear_brake = ReadStr(L"Arms", L"GrabRearBrake", "X", p);
+    for (auto& ch : c.grab_rear_brake) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    AppendIfMissing(L"Arms", L"GrabRearBrake", L"X", p);
+    {
+        std::string gm = ReadStr(L"Arms", L"GrabGripMode", "toggle", p);
+        for (auto& ch : gm) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        c.grab_grip_mode = (gm == "hold" || gm == "0") ? 0 : 1;
+        AppendIfMissing(L"Arms", L"GrabGripMode", L"toggle", p);
+    }
+    c.grab_ready_haptic = ReadIntHexOrDec(L"Arms", L"GrabReadyHaptic", 1, p) != 0;
+    AppendIfMissing(L"Arms", L"GrabReadyHaptic", L"1", p);
+    c.grab_ready_strength = std::clamp(ReadFloat(L"Arms", L"GrabReadyStrength", 0.25f, p), 0.0f, 1.0f);
+    AppendIfMissing(L"Arms", L"GrabReadyStrength", L"0.25", p);
+
     // [Comfort]
     c.horizon_lock = std::clamp(ReadFloat(L"Comfort", L"HorizonLock", 0.0f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Comfort", L"HorizonLock", L"0.00", p);
@@ -344,6 +385,26 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
 
     WriteInt(L"Hands", L"HandsVisible", c.hands_visible ? 1 : 0, p);
     WriteInt(L"Hands", L"HandsSnapToBars", c.hands_snap_to_bars ? 1 : 0, p);
+
+    WriteInt(L"Arms", L"ArmsVisible", c.arms_visible ? 1 : 0, p);
+    WritePrivateProfileStringW(L"Arms", L"ArmMode", c.arm_mode == 1 ? L"snap" : L"free", p);
+    WriteInt(L"Arms", L"GrabBars", c.grab_bars ? 1 : 0, p);
+    WriteFloat(L"Arms", L"GrabRadius", c.grab_radius, p);
+    WriteFloat(L"Arms", L"ShoulderWidth", c.shoulder_width, p);
+    WriteFloat(L"Arms", L"ShoulderDrop", c.shoulder_drop, p);
+    WriteFloat(L"Arms", L"ShoulderBack", c.shoulder_back, p);
+    WriteFloat(L"Arms", L"ArmLengthScale", c.arm_length_scale, p);
+    WriteFloat(L"Arms", L"GrabSteerSensitivity", c.grab_steer_sensitivity, p);
+    WriteFloat(L"Arms", L"GrabSteerRangeDeg", c.grab_steer_range_deg, p);
+    WriteInt(L"Arms", L"GrabTwistThrottle", c.grab_twist_throttle ? 1 : 0, p);
+    {
+        std::wstring rb;
+        for (char ch : c.grab_rear_brake) rb.push_back(static_cast<wchar_t>(ch));
+        WritePrivateProfileStringW(L"Arms", L"GrabRearBrake", rb.empty() ? L"X" : rb.c_str(), p);
+    }
+    WritePrivateProfileStringW(L"Arms", L"GrabGripMode", c.grab_grip_mode == 0 ? L"hold" : L"toggle", p);
+    WriteInt(L"Arms", L"GrabReadyHaptic", c.grab_ready_haptic ? 1 : 0, p);
+    WriteFloat(L"Arms", L"GrabReadyStrength", c.grab_ready_strength, p);
 
     WriteFloat(L"Comfort", L"HorizonLock", c.horizon_lock, p);
     WriteFloat(L"Comfort", L"VignetteStrength", c.vignette_strength, p);

@@ -213,6 +213,85 @@ void PoseToViewMat4(const XrPosef& pose, float out[16]) {
 
 }  // namespace
 
+// Tapered tube along +Z from z0 to z1 with elliptical cross-section.
+void AppendTube(std::vector<HandVertex>& verts, std::vector<uint16_t>& indices,
+                float z0, float z1, float rx0, float ry0, float rx1, float ry1,
+                float cr, float cg, float cb, int segments = 14) {
+    const uint16_t base = static_cast<uint16_t>(verts.size());
+    const float dz = z1 - z0;
+    for (int i = 0; i <= segments; ++i) {
+        const float t = 6.2831853f * static_cast<float>(i) / static_cast<float>(segments);
+        const float c = std::cos(t), sn = std::sin(t);
+        for (int e = 0; e < 2; ++e) {
+            const float rx = e ? rx1 : rx0;
+            const float ry = e ? ry1 : ry0;
+            HandVertex v{};
+            v.pos[0] = rx * c;
+            v.pos[1] = ry * sn;
+            v.pos[2] = e ? z1 : z0;
+            float nx = c / std::max(rx, 1e-4f);
+            float ny = sn / std::max(ry, 1e-4f);
+            float nz = -((rx1 - rx0) * c * c + (ry1 - ry0) * sn * sn) / std::max(std::fabs(dz), 1e-4f) * 0.5f;
+            const float n = std::sqrt(nx * nx + ny * ny + nz * nz);
+            v.norm[0] = nx / n; v.norm[1] = ny / n; v.norm[2] = nz / n;
+            v.col[0] = cr; v.col[1] = cg; v.col[2] = cb;
+            verts.push_back(v);
+        }
+    }
+    for (int i = 0; i < segments; ++i) {
+        const uint16_t a0 = static_cast<uint16_t>(base + i * 2);
+        const uint16_t a1 = static_cast<uint16_t>(a0 + 1);
+        const uint16_t b0 = static_cast<uint16_t>(a0 + 2);
+        const uint16_t b1 = static_cast<uint16_t>(a0 + 3);
+        indices.push_back(a0); indices.push_back(b0); indices.push_back(a1);
+        indices.push_back(a1); indices.push_back(b0); indices.push_back(b1);
+    }
+    for (int e = 0; e < 2; ++e) {
+        const uint16_t cbase = static_cast<uint16_t>(verts.size());
+        HandVertex cv{};
+        cv.pos[2] = e ? z1 : z0;
+        cv.norm[2] = e ? 1.0f : -1.0f;
+        cv.col[0] = cr; cv.col[1] = cg; cv.col[2] = cb;
+        verts.push_back(cv);
+        for (int i = 0; i <= segments; ++i) {
+            const float t = 6.2831853f * static_cast<float>(i) / static_cast<float>(segments);
+            HandVertex v = cv;
+            v.pos[0] = (e ? rx1 : rx0) * std::cos(t);
+            v.pos[1] = (e ? ry1 : ry0) * std::sin(t);
+            verts.push_back(v);
+        }
+        for (int i = 0; i < segments; ++i) {
+            const uint16_t p0 = static_cast<uint16_t>(cbase + 1 + i);
+            const uint16_t p1 = static_cast<uint16_t>(p0 + 1);
+            if (e) { indices.push_back(cbase); indices.push_back(p0); indices.push_back(p1); }
+            else { indices.push_back(cbase); indices.push_back(p1); indices.push_back(p0); }
+        }
+    }
+}
+
+// Model matrix whose local +Z maps to dir, origin at origin, local +Y near up_hint; columns scaled.
+void BuildSegmentMatrix(const Vec3& origin, const Vec3& dir_in, const Vec3& up_hint,
+                        float sx, float sy, float sz, float out[16]) {
+    auto norm = [](Vec3 v) {
+        const float n = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        if (n < 1e-6f) return Vec3{0.0f, 0.0f, 1.0f};
+        return Vec3{v.x / n, v.y / n, v.z / n};
+    };
+    auto cross = [](const Vec3& a, const Vec3& b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    auto dot = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    const Vec3 z = norm(dir_in);
+    Vec3 up = up_hint;
+    if (std::fabs(dot(up, z)) > 0.95f) up = {0.0f, 0.0f, 1.0f};
+    Vec3 x = norm(cross(up, z));
+    Vec3 y = cross(z, x);
+    out[0] = x.x * sx; out[1] = y.x * sy; out[2] = z.x * sz; out[3] = origin.x;
+    out[4] = x.y * sx; out[5] = y.y * sy; out[6] = z.y * sz; out[7] = origin.y;
+    out[8] = x.z * sx; out[9] = y.z * sy; out[10] = z.z * sz; out[11] = origin.z;
+    out[12] = 0.0f; out[13] = 0.0f; out[14] = 0.0f; out[15] = 1.0f;
+}
+
 VrHandsRenderer::~VrHandsRenderer() {
     Shutdown();
 }
@@ -266,6 +345,71 @@ bool VrHandsRenderer::BuildHandMesh() {
 
     index_count_ = static_cast<uint32_t>(indices.size());
     return true;
+}
+
+bool VrHandsRenderer::BuildArmMeshes() {
+    // Unit-length segments along +Z (scaled by the bone length at draw time).
+    // Racing leathers: dark leather, crimson stripe band, lighter elbow/shoulder armour.
+    const float lr = 0.13f, lg = 0.14f, lb = 0.17f;
+    const float rr = 0.72f, rg = 0.13f, rb = 0.13f;
+    const float ar = 0.24f, ag = 0.25f, ab = 0.29f;
+
+    auto upload = [&](const std::vector<HandVertex>& v, const std::vector<uint16_t>& i, int idx) {
+        D3D11_BUFFER_DESC d{};
+        d.ByteWidth = static_cast<UINT>(v.size() * sizeof(HandVertex));
+        d.Usage = D3D11_USAGE_IMMUTABLE;
+        d.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA init{v.data(), 0, 0};
+        if (FAILED(device_->CreateBuffer(&d, &init, &arm_vb_[idx]))) return false;
+        d.ByteWidth = static_cast<UINT>(i.size() * sizeof(uint16_t));
+        d.BindFlags = D3D11_BIND_INDEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA iinit{i.data(), 0, 0};
+        if (FAILED(device_->CreateBuffer(&d, &iinit, &arm_ib_[idx]))) return false;
+        arm_index_count_[idx] = static_cast<uint32_t>(i.size());
+        return true;
+    };
+
+    {
+        // Forearm: from the wrist (z=0, just behind the glove cuff) to the elbow (z=1)
+        std::vector<HandVertex> v;
+        std::vector<uint16_t> i;
+        AppendTube(v, i, 0.00f, 0.42f, 0.034f, 0.030f, 0.041f, 0.036f, lr, lg, lb);
+        AppendTube(v, i, 0.42f, 0.50f, 0.0415f, 0.0365f, 0.0425f, 0.0375f, rr, rg, rb);
+        AppendTube(v, i, 0.50f, 0.86f, 0.0425f, 0.0375f, 0.048f, 0.043f, lr, lg, lb);
+        AppendTube(v, i, 0.86f, 1.06f, 0.050f, 0.046f, 0.046f, 0.043f, ar, ag, ab);
+        if (!upload(v, i, 0)) return false;
+    }
+    {
+        // Upper arm: from the elbow (z=0) to the shoulder (z=1)
+        std::vector<HandVertex> v;
+        std::vector<uint16_t> i;
+        AppendTube(v, i, -0.02f, 0.55f, 0.047f, 0.044f, 0.054f, 0.050f, lr, lg, lb);
+        AppendTube(v, i, 0.55f, 0.62f, 0.0545f, 0.0505f, 0.0555f, 0.0515f, rr, rg, rb);
+        AppendTube(v, i, 0.62f, 0.92f, 0.0555f, 0.0515f, 0.062f, 0.058f, lr, lg, lb);
+        AppendTube(v, i, 0.86f, 1.08f, 0.066f, 0.062f, 0.052f, 0.050f, ar, ag, ab);
+        if (!upload(v, i, 1)) return false;
+    }
+    return true;
+}
+
+void VrHandsRenderer::DrawMesh(ID3D11Buffer* vb, ID3D11Buffer* ib, uint32_t count, const float model[16], const float vp[16]) {
+    float mvp[16]{};
+    Mat4Mul(vp, model, mvp);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(context_->Map(cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        auto* cb = reinterpret_cast<HandCB*>(mapped.pData);
+        Mat4Transpose(mvp, cb->mvp);
+        Mat4Transpose(model, cb->model);
+        cb->light_dir[0] = 0.25f;
+        cb->light_dir[1] = 0.85f;
+        cb->light_dir[2] = 0.45f;
+        cb->light_dir[3] = 0.0f;
+        context_->Unmap(cb_, 0);
+    }
+    const UINT stride = sizeof(HandVertex), offset = 0;
+    context_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+    context_->IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
+    context_->DrawIndexed(count, 0, 0);
 }
 
 bool VrHandsRenderer::Initialize(ID3D11Device* device, ID3D11DeviceContext* context) {
@@ -364,6 +508,11 @@ bool VrHandsRenderer::Initialize(ID3D11Device* device, ID3D11DeviceContext* cont
         Shutdown();
         return false;
     }
+    if (!BuildArmMeshes()) {
+        Log::Line("[arms] Arm mesh creation failed - arms disabled");
+        SafeRelease(arm_vb_[0]); SafeRelease(arm_vb_[1]);
+        SafeRelease(arm_ib_[0]); SafeRelease(arm_ib_[1]);
+    }
 
     ready_ = true;
     Log::Line("[hands] SUCCESS: 3D gloved hands renderer initialized (%u indices)", index_count_);
@@ -405,6 +554,10 @@ void VrHandsRenderer::Shutdown() {
     SafeRelease(cb_);
     SafeRelease(ib_);
     SafeRelease(vb_);
+    for (int i = 0; i < 2; ++i) {
+        SafeRelease(arm_ib_[i]);
+        SafeRelease(arm_vb_[i]);
+    }
     SafeRelease(layout_);
     SafeRelease(ps_);
     SafeRelease(vs_);
@@ -418,7 +571,7 @@ void VrHandsRenderer::RenderToEye(ID3D11RenderTargetView* eye_rtv,
                                   const XrPosef& eye_pose,
                                   const XrFovf& eye_fov,
                                   const HandsRenderParams& params) {
-    if (!ready_ || !params.visible || !eye_rtv || width == 0 || height == 0) return;
+    if (!ready_ || (!params.visible && !params.arms_visible) || !eye_rtv || width == 0 || height == 0) return;
 
     XrPosef poses[2]{params.left_pose, params.right_pose};
     bool valid[2]{params.left_valid, params.right_valid};
@@ -449,6 +602,16 @@ void VrHandsRenderer::RenderToEye(ID3D11RenderTargetView* eye_rtv,
         poses[1].position = {params.bar_center.x + r_off.x, params.bar_center.y + r_off.y, params.bar_center.z + r_off.z};
         poses[1].orientation = {q_r_grip.x, q_r_grip.y, q_r_grip.z, q_r_grip.w};
         valid[1] = true;
+    }
+
+    // Grabbable bars: a held hand is drawn on its virtual grip (which turns with the bar)
+    if (params.held_pose_valid) {
+        for (int h = 0; h < 2; ++h) {
+            if (params.held[h]) {
+                poses[h] = params.held_pose[h];
+                valid[h] = true;
+            }
+        }
     }
 
     if (!valid[0] && !valid[1]) return;
@@ -534,8 +697,71 @@ void VrHandsRenderer::RenderToEye(ID3D11RenderTargetView* eye_rtv,
             context_->Unmap(cb_, 0);
         }
 
-        context_->RSSetState(h == 0 ? rs_left_ : rs_right_);
-        context_->DrawIndexed(index_count_, 0, 0);
+        if (params.visible) {
+            context_->RSSetState(h == 0 ? rs_left_ : rs_right_);
+            context_->DrawIndexed(index_count_, 0, 0);
+        }
+
+        // ---- Detachable arms: two-bone IK from an estimated shoulder to the wrist ----
+        if (params.arms_visible && params.head_pose_valid && arm_vb_[0] && arm_vb_[1]) {
+            const Quat hq{params.head_pose.orientation.x, params.head_pose.orientation.y,
+                          params.head_pose.orientation.z, params.head_pose.orientation.w};
+            const Quat body_yaw = QuatYawOnly(hq);  // shoulders follow head yaw, not look-down pitch
+            const float side = (h == 0) ? -1.0f : 1.0f;
+            const Vec3 sh_off = QuatRotate(body_yaw, {side * 0.5f * params.shoulder_width,
+                                                      -params.shoulder_drop, params.shoulder_back});
+            const Vec3 shoulder{params.head_pose.position.x + sh_off.x,
+                                params.head_pose.position.y + sh_off.y,
+                                params.head_pose.position.z + sh_off.z};
+
+            const Quat hand_q{poses[h].orientation.x, poses[h].orientation.y, poses[h].orientation.z, poses[h].orientation.w};
+            // Wrist sits just behind the glove cuff (+Z in grip space)
+            const Vec3 w_off = QuatRotate(hand_q, {0.0f, -0.005f, 0.105f});
+            const Vec3 wrist{poses[h].position.x + w_off.x, poses[h].position.y + w_off.y, poses[h].position.z + w_off.z};
+
+            const float scale = std::clamp(params.arm_length_scale, 0.5f, 1.6f);
+            const float l_upper = 0.28f * scale;
+            const float l_fore = 0.26f * scale;
+
+            Vec3 d{wrist.x - shoulder.x, wrist.y - shoulder.y, wrist.z - shoulder.z};
+            float dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            if (dist < 1e-4f) { d = {0.0f, 0.0f, -1.0f}; dist = 1e-4f; }
+            const Vec3 dn{d.x / dist, d.y / dist, d.z / dist};
+            const float dc = std::clamp(dist, std::fabs(l_upper - l_fore) + 0.01f, (l_upper + l_fore) * 0.995f);
+
+            // Elbow pole: out to the side and down (rider tuck), slightly back
+            Vec3 pole = QuatRotate(body_yaw, {side * 0.75f, -0.85f, 0.30f});
+            const float pd = pole.x * dn.x + pole.y * dn.y + pole.z * dn.z;
+            Vec3 pp{pole.x - dn.x * pd, pole.y - dn.y * pd, pole.z - dn.z * pd};
+            float pn = std::sqrt(pp.x * pp.x + pp.y * pp.y + pp.z * pp.z);
+            if (pn < 1e-4f) { pp = QuatRotate(body_yaw, {side, 0.0f, 0.0f}); pn = 1.0f; }
+            pp = {pp.x / pn, pp.y / pn, pp.z / pn};
+
+            const float a = (l_upper * l_upper - l_fore * l_fore + dc * dc) / (2.0f * dc);
+            const float b = std::sqrt(std::max(0.0f, l_upper * l_upper - a * a));
+            const Vec3 elbow{shoulder.x + dn.x * a + pp.x * b,
+                             shoulder.y + dn.y * a + pp.y * b,
+                             shoulder.z + dn.z * a + pp.z * b};
+
+            const Vec3 up_world = QuatRotate(body_yaw, {0.0f, 1.0f, 0.0f});
+            float m[16]{};
+            context_->RSSetState(rs_right_);
+            // Forearm: wrist -> elbow
+            const Vec3 fore_dir{elbow.x - wrist.x, elbow.y - wrist.y, elbow.z - wrist.z};
+            const float fore_len = std::sqrt(fore_dir.x * fore_dir.x + fore_dir.y * fore_dir.y + fore_dir.z * fore_dir.z);
+            BuildSegmentMatrix(wrist, fore_dir, up_world, scale, scale, std::max(fore_len, 0.01f), m);
+            DrawMesh(arm_vb_[0], arm_ib_[0], arm_index_count_[0], m, vp_mat);
+            // Upper arm: elbow -> shoulder
+            const Vec3 up_dir{shoulder.x - elbow.x, shoulder.y - elbow.y, shoulder.z - elbow.z};
+            const float up_len = std::sqrt(up_dir.x * up_dir.x + up_dir.y * up_dir.y + up_dir.z * up_dir.z);
+            BuildSegmentMatrix(elbow, up_dir, up_world, scale, scale, std::max(up_len, 0.01f), m);
+            DrawMesh(arm_vb_[1], arm_ib_[1], arm_index_count_[1], m, vp_mat);
+
+            // Re-bind the hand mesh for the next hand
+            const UINT stride_h = sizeof(HandVertex), offset_h = 0;
+            context_->IASetVertexBuffers(0, 1, &vb_, &stride_h, &offset_h);
+            context_->IASetIndexBuffer(ib_, DXGI_FORMAT_R16_UINT, 0);
+        }
     }
 
     // Restore D3D11 state

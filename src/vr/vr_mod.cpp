@@ -1277,7 +1277,15 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             if (views_ok && g_has_reference) {
                 ComputeRelativePose(views, -1, hmd_q, hmd_p);
             }
-            g_input.UpdateFrame(ctrl, hmd_q, hmd_p, g_ref_inv_yaw, g_menu.IsOpen());
+            if (views_ok) {
+                XrPosef head{};
+                head.position = {0.5f * (views[0].pose.position.x + views[1].pose.position.x),
+                                 0.5f * (views[0].pose.position.y + views[1].pose.position.y),
+                                 0.5f * (views[0].pose.position.z + views[1].pose.position.z)};
+                head.orientation = views[0].pose.orientation;
+                g_input.SetHeadPose(head, views[0].valid && views[1].valid);
+            }
+            g_input.UpdateFrame(ctrl, hmd_q, hmd_p, g_ref_inv_yaw, g_menu.IsOpen(), g_vr_camera_enabled.load());
 
             const bool use_cinema = !g_vr_camera_enabled.load() || !rendered_3d;
             if (use_cinema != g_was_cinema_mode) {
@@ -1340,11 +1348,14 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                 hud_ptr = &hud_params;
             }
 
-            // Feature 3: 3D Gloved Hands parameters
+            // Feature 3: 3D Gloved Hands + detachable arms parameters
             HandsRenderParams hands_params{};
-            if (!use_cinema && g_cfg.hands_visible) {
-                hands_params.visible = true;
-                hands_params.snap_to_bars = g_cfg.hands_snap_to_bars;
+            VrInput::GrabState grab_state{};
+            g_input.GetGrabState(grab_state);
+            if (!use_cinema && (g_cfg.hands_visible || g_cfg.arms_visible)) {
+                hands_params.visible = g_cfg.hands_visible;
+                // ArmMode=snap keeps the legacy snap-to-bars behaviour; free lets hands follow the controllers
+                hands_params.snap_to_bars = g_cfg.hands_snap_to_bars && g_cfg.arm_mode == 1;
                 hands_params.handlebar_mode = g_cfg.handlebar_mode_enabled;
                 hands_params.bar_roll_rad = g_input.LastBarRollRad();
                 hands_params.throttle = g_input.LastThrottle();
@@ -1360,6 +1371,28 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     hands_params.bar_center = {g_ref_pos.x + def_off.x, g_ref_pos.y + def_off.y, g_ref_pos.z + def_off.z};
                     hands_params.bar_yaw_q = {ref_yaw.x, ref_yaw.y, ref_yaw.z, ref_yaw.w};
                     hands_params.has_bar_center = true;
+                }
+                hands_params.arms_visible = g_cfg.arms_visible;
+                hands_params.shoulder_width = g_cfg.shoulder_width;
+                hands_params.shoulder_drop = g_cfg.shoulder_drop;
+                hands_params.shoulder_back = g_cfg.shoulder_back;
+                hands_params.arm_length_scale = g_cfg.arm_length_scale * grab_state.arm_calib_scale;
+                if (views_ok) {
+                    hands_params.head_pose.position = {0.5f * (views[0].pose.position.x + views[1].pose.position.x),
+                                                       0.5f * (views[0].pose.position.y + views[1].pose.position.y),
+                                                       0.5f * (views[0].pose.position.z + views[1].pose.position.z)};
+                    hands_params.head_pose.orientation = views[0].pose.orientation;
+                    hands_params.head_pose_valid = views[0].valid && views[1].valid;
+                } else if (grab_state.head_pose_valid) {
+                    hands_params.head_pose = grab_state.head_pose;
+                    hands_params.head_pose_valid = true;
+                }
+                if (grab_state.enabled && grab_state.grip_pose_valid) {
+                    hands_params.held[0] = grab_state.held[0];
+                    hands_params.held[1] = grab_state.held[1];
+                    hands_params.held_pose[0] = grab_state.grip_pose[0];
+                    hands_params.held_pose[1] = grab_state.grip_pose[1];
+                    hands_params.held_pose_valid = true;
                 }
             }
 
@@ -1518,6 +1551,12 @@ DWORD WINAPI InitThread(LPVOID) {
               g_cfg.horizon_lock, g_cfg.vignette_strength, g_cfg.camera_shake_scale,
               g_cfg.haptics_engine_strength, g_cfg.haptics_kerb_strength,
               g_cfg.haptics_slip_strength, g_cfg.haptics_landing_strength);
+    Log::Line("[config] Arms=%d ArmMode=%s GrabBars=%d GripMode=%s Radius=%.2f SteerSens=%.2f SteerRange=%.1f Twist=%d RearBrake=%s ReadyHaptic=%d/%.2f Shoulders=(w%.2f,d%.2f,b%.2f) ArmLen=%.2f",
+              g_cfg.arms_visible ? 1 : 0, g_cfg.arm_mode == 1 ? "snap" : "free", g_cfg.grab_bars ? 1 : 0,
+              g_cfg.grab_grip_mode == 0 ? "hold" : "toggle", g_cfg.grab_radius, g_cfg.grab_steer_sensitivity,
+              g_cfg.grab_steer_range_deg, g_cfg.grab_twist_throttle ? 1 : 0, g_cfg.grab_rear_brake.c_str(),
+              g_cfg.grab_ready_haptic ? 1 : 0, g_cfg.grab_ready_strength, g_cfg.shoulder_width, g_cfg.shoulder_drop,
+              g_cfg.shoulder_back, g_cfg.arm_length_scale);
 
     if (!g_cfg.enabled) {
         Log::Line("[vr] Disabled in TT3VR.ini; staying dormant");

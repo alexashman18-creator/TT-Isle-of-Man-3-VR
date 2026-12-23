@@ -2,6 +2,17 @@
 
 All notable changes to TT3 VR are listed here.
 
+## [Unreleased] - detachable arms and grabbable handlebars
+
+### Added
+- Visible arms: leather forearm and upper arm from estimated shoulders (from the headset pose) to each hand, using two-bone IK with elbows out and down. `ArmsVisible=1`.
+- `ArmMode=free|snap` (default `free`): free hands follow the Touch controllers; `snap` keeps the old snap-to-bars behaviour.
+- Grabbable handlebars (`GrabBars=0`, off by default): squeeze grip near a virtual grip to hold the bar. While both hands hold, steering comes from the hand positions; letting go returns to stick steering. Optional right-hand twist throttle (`GrabTwistThrottle=0`).
+- `GrabGripMode=hold|toggle` (default `toggle`): hold = squeeze grabs and releasing lets go; toggle = one squeeze grabs, the next releases. Debounced, with a haptic tick on grab and release.
+- Grab-ready haptic: one soft pulse when a free hand enters a grip's grab radius, once per entry with hysteresis (`GrabReadyHaptic=1`, `GrabReadyStrength=0.25`).
+- While grab is on, the grips are used for grabbing and the rear brake moves to `GrabRearBrake` (default X).
+- Arm fit settings: `ShoulderWidth`, `ShoulderDrop`, `ShoulderBack`, `ArmLengthScale` (also auto-scaled from the hand span at Recenter & Calibrate), `GrabRadius`, `GrabSteerSensitivity`, `GrabSteerRangeDeg`. All in the VR menu.
+
 ## [0.4.0] - 2026-12-23
 
 First packaged beta release.

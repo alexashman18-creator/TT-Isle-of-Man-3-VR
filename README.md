@@ -84,6 +84,36 @@ Use **Uninstall mod** in the launcher, or uninstall "TT3 VR (launcher)" from Win
 
 Buttons can be remapped in `TT3VR.ini` `[Controller]` (`MapA`, `MapLeftGrip`, ...; values `A, B, X, Y, LB, RB, START, BACK, L3, R3, DPAD_*`, `NONE`). Rumble strength is `HapticsIntensity` (0 = off).
 
+### Detachable arms and grabbable handlebars
+
+Turn on **GRAB BARS WITH GRIP** in the VR menu (or `GrabBars=1` under `[Arms]` in `TT3VR.ini`).
+
+- The gloved hands and leather arms follow your Touch controllers freely. Look down and move your arms around.
+- Move a hand to its handlebar grip. A short soft pulse tells you it is close enough to grab (`GrabReadyHaptic`, `GrabReadyStrength`).
+- Squeeze the grip to grab. The hand attaches to the bar.
+  - **Toggle** (default, `GrabGripMode=toggle`): squeeze once to grab and keep holding without squeezing; squeeze again to let go.
+  - **Hold** (`GrabGripMode=hold`): keep the grip squeezed to hold; release it to let go.
+  - Each grab and release gives a short tick.
+- With both hands on the bars, turn the bars with your hands to steer. The left stick no longer steers while both hands hold. With fewer than two hands on the bars, steering is back to the left stick.
+- While grab is on, both grips are used for grabbing, so the **rear brake moves to X** by default (`GrabRearBrake`, can be Y, A, B, L3, R3 or NONE). Front brake stays on the left trigger and throttle on the right trigger.
+- `ArmMode=snap` puts the hands back on the bars automatically, as before.
+
+| `[Arms]` key | Default | Meaning |
+| --- | --- | --- |
+| `ArmsVisible` | 1 | Draw arms |
+| `ArmMode` | free | free / snap |
+| `GrabBars` | 0 | Enable grabbing |
+| `GrabGripMode` | toggle | toggle / hold |
+| `GrabRadius` | 0.15 | Grab distance in metres |
+| `GrabSteerSensitivity` | 1.00 | Hand steering strength |
+| `GrabSteerRangeDeg` | 30.0 | Bar turn for full lock |
+| `GrabTwistThrottle` | 0 | Right wrist twist adds throttle while holding |
+| `GrabRearBrake` | X | Rear brake button while grab is on |
+| `GrabReadyHaptic` | 1 | Soft pulse near a grip |
+| `GrabReadyStrength` | 0.25 | Strength of that pulse |
+| `ShoulderWidth / ShoulderDrop / ShoulderBack` | 0.38 / 0.22 / 0.08 | Shoulder position in metres |
+| `ArmLengthScale` | 1.00 | Arm length multiplier |
+
 ### Keyboard hotkeys
 | Key | Action |
 | --- | --- |

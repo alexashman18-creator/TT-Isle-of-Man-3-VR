@@ -88,6 +88,23 @@ struct VrConfig {
     bool hands_visible = true;
     bool hands_snap_to_bars = true;      // Snap hands to virtual handlebars when HandlebarMode is on
 
+    // [Arms] Visible arms, free/snap arm mode and grabbable handlebars (detachable arms)
+    bool arms_visible = true;            // Draw forearm + upper arm (two-bone IK) from shoulders to hands
+    int arm_mode = 0;                    // 0 = free (hands follow Touch controllers), 1 = snap (legacy HandsSnapToBars)
+    bool grab_bars = false;              // Squeeze grip near a virtual grip to hold the bars; both hands held = hand steering
+    float grab_radius = 0.15f;           // Metres from the virtual grip within which a squeeze grabs
+    float shoulder_width = 0.38f;        // Metres between shoulder joints
+    float shoulder_drop = 0.22f;         // Metres below the eyes
+    float shoulder_back = 0.08f;         // Metres behind the eyes
+    float arm_length_scale = 1.0f;       // Scales upper arm (0.28 m) + forearm (0.26 m)
+    float grab_steer_sensitivity = 1.0f; // Multiplier on grabbed-bar steering output
+    float grab_steer_range_deg = 30.0f;  // Degrees of bar turn for full steering lock while grabbing
+    bool grab_twist_throttle = false;    // Right hand twist adds throttle while the right hand holds the bar
+    std::string grab_rear_brake = "X";   // Rear brake while GrabBars=1: X, Y, A, B, L3, R3, DPAD_*, NONE
+    int grab_grip_mode = 1;              // 0 = hold (squeeze grabs, release lets go), 1 = toggle (squeeze grabs, next squeeze releases)
+    bool grab_ready_haptic = true;       // Soft pulse when a free hand enters its grip's grab radius
+    float grab_ready_strength = 0.25f;   // Strength of the grab-ready pulse (0..1)
+
     // [Comfort] Motion comfort options
     float horizon_lock = 0.0f;           // 0.0 = bike lean, 1.0 = fully level horizon
     float vignette_strength = 0.0f;      // 0.0 = off, 1.0 = strong speed/turn peripheral vignette

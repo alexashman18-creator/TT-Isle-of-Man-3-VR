@@ -111,6 +111,20 @@ enum MenuItemId {
     ITEM_HUD_HEIGHT,
     ITEM_HANDS_VISIBLE,
     ITEM_HANDS_SNAP,
+    ITEM_ARMS_VISIBLE,
+    ITEM_ARM_MODE,
+    ITEM_GRAB_BARS,
+    ITEM_GRAB_GRIP_MODE,
+    ITEM_GRAB_RADIUS,
+    ITEM_GRAB_STEER_SENS,
+    ITEM_GRAB_STEER_RANGE,
+    ITEM_GRAB_TWIST,
+    ITEM_GRAB_REAR_BRAKE,
+    ITEM_GRAB_READY,
+    ITEM_GRAB_READY_STRENGTH,
+    ITEM_SHOULDER_WIDTH,
+    ITEM_SHOULDER_DROP,
+    ITEM_ARM_LENGTH,
     ITEM_HORIZON_LOCK,
     ITEM_VIGNETTE,
     ITEM_CAM_SHAKE,
@@ -317,6 +331,39 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
         case ITEM_HUD_HEIGHT: adjust_f(cfg.hud_height, 0.03f, -0.80f, 0.80f); break;
         case ITEM_HANDS_VISIBLE: toggle_b(cfg.hands_visible); break;
         case ITEM_HANDS_SNAP: toggle_b(cfg.hands_snap_to_bars); break;
+        case ITEM_ARMS_VISIBLE: toggle_b(cfg.arms_visible); break;
+        case ITEM_ARM_MODE:
+            if (step_x || press_a) {
+                cfg.arm_mode = cfg.arm_mode == 1 ? 0 : 1;
+                act.config_changed = true; changed_since_open_ = true; dirty_ = true;
+            }
+            break;
+        case ITEM_GRAB_BARS: toggle_b(cfg.grab_bars); break;
+        case ITEM_GRAB_GRIP_MODE:
+            if (step_x || press_a) {
+                cfg.grab_grip_mode = cfg.grab_grip_mode == 1 ? 0 : 1;
+                act.config_changed = true; changed_since_open_ = true; dirty_ = true;
+            }
+            break;
+        case ITEM_GRAB_RADIUS: adjust_f(cfg.grab_radius, 0.01f, 0.05f, 0.40f); break;
+        case ITEM_GRAB_STEER_SENS: adjust_f(cfg.grab_steer_sensitivity, 0.10f, 0.25f, 3.00f); break;
+        case ITEM_GRAB_STEER_RANGE: adjust_f(cfg.grab_steer_range_deg, 2.5f, 10.0f, 90.0f); break;
+        case ITEM_GRAB_TWIST: toggle_b(cfg.grab_twist_throttle); break;
+        case ITEM_GRAB_REAR_BRAKE:
+            if (step_x || press_a) {
+                static const char* kRb[] = {"X", "Y", "A", "B", "L3", "R3", "NONE"};
+                int cur = 0;
+                for (int k = 0; k < 7; ++k) if (cfg.grab_rear_brake == kRb[k]) cur = k;
+                const int dir = (step_x && dir_x < 0) ? -1 : 1;
+                cfg.grab_rear_brake = kRb[(cur + dir + 7) % 7];
+                act.config_changed = true; changed_since_open_ = true; dirty_ = true;
+            }
+            break;
+        case ITEM_GRAB_READY: toggle_b(cfg.grab_ready_haptic); break;
+        case ITEM_GRAB_READY_STRENGTH: adjust_f(cfg.grab_ready_strength, 0.05f, 0.00f, 1.00f); break;
+        case ITEM_SHOULDER_WIDTH: adjust_f(cfg.shoulder_width, 0.01f, 0.20f, 0.60f); break;
+        case ITEM_SHOULDER_DROP: adjust_f(cfg.shoulder_drop, 0.01f, 0.05f, 0.45f); break;
+        case ITEM_ARM_LENGTH: adjust_f(cfg.arm_length_scale, 0.05f, 0.70f, 1.40f); break;
         case ITEM_HORIZON_LOCK: adjust_f(cfg.horizon_lock, 0.10f, 0.00f, 1.00f); break;
         case ITEM_VIGNETTE: adjust_f(cfg.vignette_strength, 0.10f, 0.00f, 1.00f); break;
         case ITEM_CAM_SHAKE: adjust_f(cfg.camera_shake_scale, 0.05f, 0.00f, 1.00f); break;
@@ -423,6 +470,20 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
         "HUD HEIGHT (M)",
         "VISIBLE GLOVED HANDS",
         "SNAP HANDS TO BARS",
+        "VISIBLE ARMS",
+        "ARM MODE",
+        "GRAB BARS WITH GRIP",
+        "GRAB GRIP MODE",
+        "GRAB RADIUS (M)",
+        "GRAB STEER SENSITIVITY",
+        "GRAB STEER RANGE (DEG)",
+        "GRAB TWIST THROTTLE",
+        "REAR BRAKE WHEN GRAB ON",
+        "GRAB-READY HAPTIC",
+        "GRAB-READY STRENGTH",
+        "SHOULDER WIDTH (M)",
+        "SHOULDER DROP (M)",
+        "ARM LENGTH SCALE",
         "HORIZON LOCK",
         "SPEED/TURN VIGNETTE",
         "CAMERA SHAKE SCALE",
@@ -536,6 +597,52 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_HANDS_SNAP:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.hands_snap_to_bars ? "ON" : "OFF");
                 val_col = cfg.hands_snap_to_bars ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            case ITEM_ARMS_VISIBLE:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.arms_visible ? "ON" : "OFF");
+                val_col = cfg.arms_visible ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            case ITEM_ARM_MODE:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.arm_mode == 1 ? "SNAP" : "FREE");
+                break;
+            case ITEM_GRAB_BARS:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.grab_bars ? "ON" : "OFF");
+                val_col = cfg.grab_bars ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            case ITEM_GRAB_GRIP_MODE:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.grab_grip_mode == 0 ? "HOLD" : "TOGGLE");
+                break;
+            case ITEM_GRAB_RADIUS:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f M >", cfg.grab_radius);
+                break;
+            case ITEM_GRAB_STEER_SENS:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.grab_steer_sensitivity);
+                break;
+            case ITEM_GRAB_STEER_RANGE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.1f DEG >", cfg.grab_steer_range_deg);
+                break;
+            case ITEM_GRAB_TWIST:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.grab_twist_throttle ? "ON" : "OFF");
+                val_col = cfg.grab_twist_throttle ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            case ITEM_GRAB_REAR_BRAKE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.grab_rear_brake.c_str());
+                break;
+            case ITEM_GRAB_READY:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.grab_ready_haptic ? "ON" : "OFF");
+                val_col = cfg.grab_ready_haptic ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            case ITEM_GRAB_READY_STRENGTH:
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.grab_ready_strength * 100.0f)));
+                break;
+            case ITEM_SHOULDER_WIDTH:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f M >", cfg.shoulder_width);
+                break;
+            case ITEM_SHOULDER_DROP:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f M >", cfg.shoulder_drop);
+                break;
+            case ITEM_ARM_LENGTH:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.arm_length_scale);
                 break;
             case ITEM_HORIZON_LOCK:
                 std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.horizon_lock * 100.0f)));

@@ -25,6 +25,18 @@ struct HandsRenderParams {
     bool has_bar_center = false;
     XrVector3f bar_center{};
     XrQuaternionf bar_yaw_q{0.0f, 0.0f, 0.0f, 1.0f};
+
+    // Detachable arms
+    bool arms_visible = false;
+    bool held[2] = {false, false};        // hand attached to its virtual grip (grabbable bars)
+    XrPosef held_pose[2]{};               // grip pose for a held hand
+    bool held_pose_valid = false;
+    XrPosef head_pose{};                  // HMD pose (LOCAL) for shoulder estimation
+    bool head_pose_valid = false;
+    float shoulder_width = 0.38f;
+    float shoulder_drop = 0.22f;
+    float shoulder_back = 0.08f;
+    float arm_length_scale = 1.0f;
 };
 
 // Feature 3: Renders shaded 3D gloved hands at Touch controller grip poses (or snapped to handlebars)
@@ -48,6 +60,8 @@ public:
 private:
     bool EnsureDepthBuffer(uint32_t width, uint32_t height);
     bool BuildHandMesh();
+    bool BuildArmMeshes();
+    void DrawMesh(ID3D11Buffer* vb, ID3D11Buffer* ib, uint32_t count, const float model[16], const float vp[16]);
 
     ID3D11Device* device_ = nullptr;
     ID3D11DeviceContext* context_ = nullptr;
@@ -64,6 +78,10 @@ private:
     ID3D11DepthStencilState* dss_ = nullptr;
     ID3D11BlendState* bs_ = nullptr;
     uint32_t index_count_ = 0;
+
+    ID3D11Buffer* arm_vb_[2] = {nullptr, nullptr};  // [0] forearm (wrist -> elbow), [1] upper arm (elbow -> shoulder)
+    ID3D11Buffer* arm_ib_[2] = {nullptr, nullptr};
+    uint32_t arm_index_count_[2] = {0, 0};
 
     ID3D11Texture2D* depth_tex_ = nullptr;
     ID3D11DepthStencilView* depth_dsv_ = nullptr;

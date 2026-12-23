@@ -78,6 +78,24 @@ bool g_has_bar_center = false;
 XrVector3f g_bar_center{};
 XrQuaternionf g_bar_yaw_q{0.0f, 0.0f, 0.0f, 1.0f};
 
+// ---- Detachable arms / grabbable bars ----
+VrInput::GrabState g_grab{};
+bool g_grip_down[2] = {false, false};       // debounced squeeze state
+ULONGLONG g_grip_edge_tick[2] = {0, 0};     // last squeeze edge time (debounce)
+bool g_ready_armed[2] = {true, true};       // grab-ready pulse re-arms after leaving radius * hysteresis
+float g_grab_neutral_deg = 0.0f;            // bar angle when the second hand grabbed
+float g_grab_filtered = 0.0f;
+int g_prev_held_count = 0;
+ULONGLONG g_tick_until[2] = {0, 0};
+ULONGLONG g_ready_until[2] = {0, 0};
+float g_tick_amp[2] = {0.0f, 0.0f};
+float g_ready_amp[2] = {0.0f, 0.0f};
+XrPosef g_head_pose{};
+bool g_head_pose_valid = false;
+constexpr float kGripSpanHalf = 0.27f;     // 54 cm sportbike clip-on grip span (matches hands renderer)
+constexpr ULONGLONG kGripDebounceMs = 150;
+float g_arm_calib_scale = 1.0f;
+
 float ApplyDeadzone(float v, float dz) {
     const float av = std::fabs(v);
     if (av <= dz) return 0.0f;
@@ -118,6 +136,65 @@ float ComputeHandlebarRollDeg(const XrPosef& left_p, const XrPosef& right_p, con
     // Project hand-to-hand vector into bike's frontal plane (XY, roll):
     // Neutral bar points along +X; rolling right lowers right hand (-Y), so -d.y > 0 -> steer right (+).
     return std::atan2(-d.y, std::max(0.05f, d.x)) * kRadToDeg;
+}
+
+
+// Resolves the virtual bar frame: calibrated centre if available, else estimated from the HMD pose.
+bool ResolveBarFrame(XrVector3f& center, Quat& yaw_q) {
+    if (g_has_bar_center) {
+        center = g_bar_center;
+        yaw_q = {g_bar_yaw_q.x, g_bar_yaw_q.y, g_bar_yaw_q.z, g_bar_yaw_q.w};
+        return true;
+    }
+    if (!g_head_pose_valid) return false;
+    const Quat hq{g_head_pose.orientation.x, g_head_pose.orientation.y, g_head_pose.orientation.z, g_head_pose.orientation.w};
+    const Quat yaw = QuatYawOnly(hq);
+    const Vec3 off = QuatRotate(yaw, {0.0f, -0.32f, -0.38f});
+    center = {g_head_pose.position.x + off.x, g_head_pose.position.y + off.y, g_head_pose.position.z + off.z};
+    yaw_q = yaw;
+    return true;
+}
+
+float Dist3(const XrVector3f& a, const XrVector3f& b) {
+    const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// Turns the bar about its forward (-Z) axis. Positive angle = turned right (matches hands renderer roll).
+Quat BarTurnQuat(const Quat& yaw_q, float angle_rad) {
+    const float h = 0.5f * angle_rad;
+    return QuatNormalize(QuatMul(yaw_q, {0.0f, 0.0f, -std::sin(h), std::cos(h)}));
+}
+
+void GripPoseFor(const XrVector3f& center, const Quat& bar_q, int hand, float right_twist_rad, XrPosef& out) {
+    const float side = (hand == 0) ? -1.0f : 1.0f;
+    const Vec3 off = QuatRotate(bar_q, {side * kGripSpanHalf, 0.0f, 0.0f});
+    out.position = {center.x + off.x, center.y + off.y, center.z + off.z};
+    const float ang = (hand == 0) ? -0.10f : 0.10f;  // slight inward grip angle (matches snap mode)
+    Quat q = QuatNormalize(QuatMul(bar_q, {0.0f, std::sin(ang), 0.0f, std::cos(ang)}));
+    if (hand == 1 && std::fabs(right_twist_rad) > 1e-4f) {
+        const Quat tw{std::sin(0.5f * right_twist_rad), 0.0f, 0.0f, std::cos(0.5f * right_twist_rad)};
+        q = QuatNormalize(QuatMul(q, tw));
+    }
+    out.orientation = {q.x, q.y, q.z, q.w};
+}
+
+// Bar turn angle from the two hand positions: mostly the roll of the hand-to-hand line in the
+// frontal plane, blended with its yaw in the horizontal plane (bars that swing fore/aft).
+float ComputeGrabBarAngleDeg(const XrPosef& l, const XrPosef& r, const Quat& inv_yaw) {
+    const Vec3 d = QuatRotate(inv_yaw, {r.position.x - l.position.x, r.position.y - l.position.y, r.position.z - l.position.z});
+    const float roll = std::atan2(-d.y, std::max(0.05f, d.x)) * kRadToDeg;
+    // Right hand moving back (+Z) while turning right -> +
+    const float yaw = std::atan2(d.z, std::max(0.05f, d.x)) * kRadToDeg;
+    return 0.75f * roll + 0.25f * yaw;
+}
+
+void ReleaseAllGrabs() {
+    g_grab.held[0] = g_grab.held[1] = false;
+    g_grab.steer_active = false;
+    g_grab.bar_angle_rad = 0.0f;
+    g_grab_filtered = 0.0f;
+    g_prev_held_count = 0;
 }
 
 DWORD HandleGetState(int slot_idx, DWORD dwUserIndex, XINPUT_STATE* pState) {
@@ -312,6 +389,17 @@ void VrInput::CalibrateNeutral(const Quat& hmd_rel_q,
         g_bar_ref_roll_deg = ComputeHandlebarRollDeg(ctrl.left_grip_pose, ctrl.right_grip_pose, ref_inv_yaw);
         g_bar_ref_twist_deg = ComputeRightHandPitchDeg(ctrl.right_grip_pose, ref_inv_yaw);
         g_bar_calibrated = true;
+        // Arm-length calibration: rider arm span ~ distance between the hands at the neutral bar pose.
+        {
+            const float dx = ctrl.right_grip_pose.position.x - ctrl.left_grip_pose.position.x;
+            const float dy = ctrl.right_grip_pose.position.y - ctrl.left_grip_pose.position.y;
+            const float dz = ctrl.right_grip_pose.position.z - ctrl.left_grip_pose.position.z;
+            const float span = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (span > 0.25f && span < 1.10f) {
+                g_arm_calib_scale = std::clamp(span / 0.54f, 0.80f, 1.25f);
+                Log::Line("[arms] Calibrated arm length scale %.2f from hand span %.2f m", g_arm_calib_scale, span);
+            }
+        }
         g_bar_center = {
             0.5f * (ctrl.left_grip_pose.position.x + ctrl.right_grip_pose.position.x),
             0.5f * (ctrl.left_grip_pose.position.y + ctrl.right_grip_pose.position.y),
@@ -334,13 +422,16 @@ void VrInput::ReleaseVirtualPad() {
     g_ctrl_active = false;
     g_suppress_game = false;
     g_virtual_pad = XINPUT_GAMEPAD{};
+    ReleaseAllGrabs();
+    g_grab.enabled = false;
 }
 
 void VrInput::UpdateFrame(const XrControllerState& ctrl,
                           const Quat& hmd_rel_q,
                           const Vec3& hmd_rel_p,
                           const Quat& ref_inv_yaw,
-                          bool suppress_game_input) {
+                          bool suppress_game_input,
+                          bool riding) {
     std::lock_guard<std::mutex> lk(g_input_mutex);
     g_suppress_game = suppress_game_input;
     g_ctrl_active = ctrl.active;
@@ -352,6 +443,150 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     const float ry = ApplyDeadzone(ctrl.right_stick_y, g_in_cfg.stick_deadzone);
     float lt = ApplyDeadzone(ctrl.left_trigger, g_in_cfg.trigger_deadzone);
     float rt = ApplyDeadzone(ctrl.right_trigger, g_in_cfg.trigger_deadzone);
+
+    // ---- Detachable arms: grabbable handlebars ----
+    const bool grab_enabled = g_in_cfg.grab_bars && riding && !suppress_game_input && ctrl.active;
+    g_grab.enabled = grab_enabled;
+    float grab_twist_thr = 0.0f;
+    if (!grab_enabled) {
+        ReleaseAllGrabs();
+        g_ready_armed[0] = g_ready_armed[1] = true;
+        g_grip_down[0] = g_grip_down[1] = false;
+    } else {
+        XrVector3f bar_c{};
+        Quat bar_yaw{0.0f, 0.0f, 0.0f, 1.0f};
+        const bool have_bar = ResolveBarFrame(bar_c, bar_yaw);
+        const ULONGLONG now = GetTickCount64();
+        const float grip_val[2] = {ctrl.left_grip, ctrl.right_grip};
+        const bool pose_ok[2] = {ctrl.left_pose_valid, ctrl.right_pose_valid};
+        const XrPosef hand_pose[2] = {ctrl.left_grip_pose, ctrl.right_grip_pose};
+        const float thr_on = g_in_cfg.grip_threshold;
+        const float thr_off = std::max(0.05f, thr_on * 0.65f);
+        const float radius = g_in_cfg.grab_radius;
+
+        // Neutral (unturned) grip positions for range checks
+        const Quat neutral_bar = BarTurnQuat(bar_yaw, g_grab.steer_active ? g_grab.bar_angle_rad : 0.0f);
+        XrPosef neutral_grip[2]{};
+        for (int h = 0; h < 2; ++h) GripPoseFor(bar_c, neutral_bar, h, 0.0f, neutral_grip[h]);
+
+        for (int h = 0; h < 2 && have_bar; ++h) {
+            // Debounced squeeze state with hysteresis
+            bool pressed_edge = false;
+            bool released_edge = false;
+            if (!g_grip_down[h] && grip_val[h] >= thr_on) {
+                if (now - g_grip_edge_tick[h] >= kGripDebounceMs || g_grip_edge_tick[h] == 0) {
+                    g_grip_down[h] = true;
+                    g_grip_edge_tick[h] = now;
+                    pressed_edge = true;
+                }
+            } else if (g_grip_down[h] && grip_val[h] < thr_off) {
+                g_grip_down[h] = false;
+                g_grip_edge_tick[h] = now;
+                released_edge = true;
+            }
+
+            const float dist = pose_ok[h] ? Dist3(hand_pose[h].position, neutral_grip[h].position) : 1e9f;
+            const bool in_range = dist <= radius;
+            g_grab.in_range[h] = in_range;
+
+            bool want_grab_tick = false;
+            bool want_release_tick = false;
+            if (g_grab.held[h]) {
+                if (!pose_ok[h]) {
+                    g_grab.held[h] = false;
+                    want_release_tick = true;
+                } else if (g_in_cfg.grab_grip_mode == 0) {
+                    if (!g_grip_down[h]) {  // hold mode: letting go of the grip releases
+                        g_grab.held[h] = false;
+                        want_release_tick = true;
+                    }
+                } else if (pressed_edge) {  // toggle mode: next squeeze releases
+                    g_grab.held[h] = false;
+                    want_release_tick = true;
+                }
+            } else if ((pressed_edge || (g_in_cfg.grab_grip_mode == 0 && g_grip_down[h])) && in_range) {
+                g_grab.held[h] = true;
+                want_grab_tick = true;
+            }
+            (void)released_edge;
+
+            if (want_grab_tick || want_release_tick) {
+                g_tick_until[h] = now + (want_grab_tick ? 70 : 45);
+                g_tick_amp[h] = want_grab_tick ? 0.65f : 0.40f;
+                g_ready_armed[h] = false;  // don't fire a ready pulse right after releasing inside the radius
+                Log::Line("[arms] %s hand %s the bar (%s mode)", h == 0 ? "Left" : "Right",
+                          want_grab_tick ? "grabbed" : "released", g_in_cfg.grab_grip_mode == 0 ? "hold" : "toggle");
+            }
+
+            // Grab-ready pulse: once per entry, re-armed only after leaving radius * 1.35
+            if (!g_grab.held[h] && pose_ok[h]) {
+                if (g_ready_armed[h] && dist <= radius) {
+                    g_ready_armed[h] = false;
+                    if (g_in_cfg.grab_ready_haptic && g_in_cfg.grab_ready_strength > 0.001f) {
+                        g_ready_until[h] = now + 40;
+                        g_ready_amp[h] = g_in_cfg.grab_ready_strength;
+                    }
+                } else if (!g_ready_armed[h] && dist > radius * 1.35f) {
+                    g_ready_armed[h] = true;
+                }
+            }
+        }
+        if (!have_bar) ReleaseAllGrabs();
+
+        // Steering from the hands while both hold the bar
+        const int held_count = (g_grab.held[0] ? 1 : 0) + (g_grab.held[1] ? 1 : 0);
+        if (held_count == 2 && pose_ok[0] && pose_ok[1]) {
+            const Quat inv_yaw = QuatConj(bar_yaw);
+            const float ang = ComputeGrabBarAngleDeg(ctrl.left_grip_pose, ctrl.right_grip_pose, inv_yaw);
+            if (g_prev_held_count < 2) {
+                g_grab_neutral_deg = ang;
+                g_grab_filtered = 0.0f;
+            }
+            const float turn_deg = ang - g_grab_neutral_deg;
+            const float dz = g_in_cfg.handlebar_deadzone_deg;
+            float raw = 0.0f;
+            if (std::fabs(turn_deg) > dz) {
+                const float sign = (turn_deg < 0.0f) ? -1.0f : 1.0f;
+                const float denom = std::max(5.0f, g_in_cfg.grab_steer_range_deg - dz);
+                const float norm = std::clamp((std::fabs(turn_deg) - dz) / denom, 0.0f, 1.0f);
+                const float curve = std::clamp(g_in_cfg.handlebar_curve, 1.0f, 2.5f);
+                raw = sign * ((curve > 1.001f) ? std::pow(norm, curve) : norm);
+            }
+            const float sm = std::clamp(g_in_cfg.handlebar_smoothing, 0.0f, 0.5f);
+            g_grab_filtered = (sm > 0.001f) ? (g_grab_filtered * sm + raw * (1.0f - sm)) : raw;
+            g_grab.steer = std::clamp(g_grab_filtered * g_in_cfg.grab_steer_sensitivity, -1.0f, 1.0f);
+            g_grab.bar_angle_rad = turn_deg * 0.0174532925f;
+            g_grab.steer_active = true;
+
+            if (g_in_cfg.grab_twist_throttle) {
+                const float twist_deg = ComputeRightHandPitchDeg(ctrl.right_grip_pose, inv_yaw)
+                                      - (g_bar_calibrated ? g_bar_ref_twist_deg : 0.0f);
+                constexpr float kTwistDz = 5.0f;
+                if (twist_deg > kTwistDz) {
+                    const float denom = std::max(10.0f, g_in_cfg.handlebar_twist_range_deg - kTwistDz);
+                    grab_twist_thr = std::clamp((twist_deg - kTwistDz) / denom, 0.0f, 1.0f);
+                }
+            }
+        } else {
+            g_grab.steer_active = false;
+            g_grab.steer = 0.0f;
+            g_grab.bar_angle_rad = 0.0f;
+            g_grab_filtered = 0.0f;
+        }
+        g_prev_held_count = held_count;
+
+        // Current virtual grip poses (bar turned by the hands) for rendering held hands
+        if (have_bar) {
+            const Quat turned = BarTurnQuat(bar_yaw, g_grab.bar_angle_rad);
+            for (int h = 0; h < 2; ++h) {
+                GripPoseFor(bar_c, turned, h, (h == 1) ? -grab_twist_thr * 0.45f : 0.0f, g_grab.grip_pose[h]);
+            }
+            g_grab.grip_pose_valid = true;
+        } else {
+            g_grab.grip_pose_valid = false;
+        }
+    }
+    if (grab_twist_thr > 0.0f) rt = std::max(rt, grab_twist_thr);
 
     // Optional immersive steering: Lean-to-Turn
     float immersive_steer = 0.0f;
@@ -416,7 +651,10 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
         }
     }
 
-    if (immersive_active) {
+    if (g_grab.steer_active) {
+        // Both hands hold the bars: hand steering replaces the stick (and other immersive modes)
+        lx = g_grab.steer;
+    } else if (immersive_active) {
         if (g_in_cfg.steering_override_stick) {
             lx = std::clamp(immersive_steer, -1.0f, 1.0f);
         } else {
@@ -432,15 +670,28 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     pad.bRightTrigger = FloatToTrigger(rt);
 
     uint16_t btns = 0;
-    if (ctrl.btn_a) btns |= g_btn_map.a;
-    if (ctrl.btn_b) btns |= g_btn_map.b;
-    if (ctrl.btn_x) btns |= g_btn_map.x;
-    if (ctrl.btn_y) btns |= g_btn_map.y;
-    if (ctrl.left_grip >= g_in_cfg.grip_threshold) btns |= g_btn_map.left_grip;
-    if (ctrl.right_grip >= g_in_cfg.grip_threshold) btns |= g_btn_map.right_grip;
+    if (ctrl.btn_a && !(grab_enabled && g_in_cfg.grab_rear_brake == "A")) btns |= g_btn_map.a;
+    if (ctrl.btn_b && !(grab_enabled && g_in_cfg.grab_rear_brake == "B")) btns |= g_btn_map.b;
+    if (ctrl.btn_x && !(grab_enabled && g_in_cfg.grab_rear_brake == "X")) btns |= g_btn_map.x;
+    if (ctrl.btn_y && !(grab_enabled && g_in_cfg.grab_rear_brake == "Y")) btns |= g_btn_map.y;
+    if (grab_enabled) {
+        // Grips are used for grabbing; rear brake moves to GrabRearBrake (default X)
+        const std::string& rb = g_in_cfg.grab_rear_brake;
+        bool rb_down = false;
+        if (rb == "X") rb_down = ctrl.btn_x;
+        else if (rb == "Y") rb_down = ctrl.btn_y;
+        else if (rb == "A") rb_down = ctrl.btn_a;
+        else if (rb == "B") rb_down = ctrl.btn_b;
+        else if (rb == "L3") rb_down = ctrl.left_stick_click;
+        else if (rb == "R3") rb_down = ctrl.right_stick_click;
+        if (rb_down) btns |= XINPUT_GAMEPAD_LEFT_SHOULDER;  // LB = rear brake
+    } else {
+        if (ctrl.left_grip >= g_in_cfg.grip_threshold) btns |= g_btn_map.left_grip;
+        if (ctrl.right_grip >= g_in_cfg.grip_threshold) btns |= g_btn_map.right_grip;
+    }
     if (ctrl.btn_menu) btns |= g_btn_map.menu;
-    if (ctrl.left_stick_click) btns |= g_btn_map.l3;
-    if (ctrl.right_stick_click) btns |= g_btn_map.r3;
+    if (ctrl.left_stick_click && !(grab_enabled && g_in_cfg.grab_rear_brake == "L3")) btns |= g_btn_map.l3;
+    if (ctrl.right_stick_click && !(grab_enabled && g_in_cfg.grab_rear_brake == "R3")) btns |= g_btn_map.r3;
     pad.wButtons = btns;
 
     if (std::memcmp(&pad, &g_virtual_pad, sizeof(pad)) != 0) {
@@ -471,8 +722,17 @@ void VrInput::GetHapticAmplitudes(float& out_left, float& out_right) const {
         out_right = 0.0f;
         return;
     }
-    out_left = std::clamp(g_rumble_left.load() * intensity, 0.0f, 1.0f);
-    out_right = std::clamp(g_rumble_right.load() * intensity, 0.0f, 1.0f);
+    float extra[2] = {0.0f, 0.0f};
+    {
+        std::lock_guard<std::mutex> lk(g_input_mutex);
+        const ULONGLONG t = GetTickCount64();
+        for (int h = 0; h < 2; ++h) {
+            if (t < g_tick_until[h]) extra[h] = std::max(extra[h], g_tick_amp[h]);
+            if (t < g_ready_until[h]) extra[h] = std::max(extra[h], g_ready_amp[h]);
+        }
+    }
+    out_left = std::clamp(std::max(g_rumble_left.load() * intensity, extra[0] * intensity), 0.0f, 1.0f);
+    out_right = std::clamp(std::max(g_rumble_right.load() * intensity, extra[1] * intensity), 0.0f, 1.0f);
 }
 
 float VrInput::LastSteerX() const { return g_last_steer_x.load(); }
@@ -485,6 +745,25 @@ bool VrInput::GetCalibratedBarPose(XrVector3f& out_center, XrQuaternionf& out_ya
     out_center = g_bar_center;
     out_yaw_q = g_bar_yaw_q;
     return true;
+}
+
+}  // namespace tt3_vr
+
+namespace tt3_vr {
+
+void VrInput::SetHeadPose(const XrPosef& head, bool valid) {
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    g_head_pose = head;
+    g_head_pose_valid = valid;
+}
+
+bool VrInput::GetGrabState(GrabState& out) const {
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    out = g_grab;
+    out.head_pose = g_head_pose;
+    out.head_pose_valid = g_head_pose_valid;
+    out.arm_calib_scale = g_arm_calib_scale;
+    return out.enabled;
 }
 
 }  // namespace tt3_vr
