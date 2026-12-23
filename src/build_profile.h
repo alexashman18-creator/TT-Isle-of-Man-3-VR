@@ -75,6 +75,14 @@ struct OffsetTable {
     std::uint32_t render_pass_pool_count_rva;
     std::uint32_t dx11_lock_context_rva;
     std::uint32_t dx11_unlock_context_rva;
+    // Pause / modern UX menu detection & VR post-process cleanup
+    std::uint32_t game_context_ptr_rva;         // g_pGameContext (KTUGameContext*)
+    std::uint32_t game_context_time_factor;     // TimeFactor (+0x48, float; 0.0 when paused)
+    std::uint32_t ux_manager_ptr_rva;           // g_pUXManager (PlayAll::Game::UxManager*)
+    std::uint32_t ux_current_selection;         // UxManager::GetCurrentSelection (+0x58, UxButton*)
+    std::uint32_t ux_current_screen;            // UxManager::GetCurrentScreen (+0x80, BaseScreen*)
+    std::uint32_t render_motion_blur_rva;       // RenderLoop::RenderMotionBlur
+    std::uint32_t render_taa_rva;               // RenderLoop::RenderTAA
 
     // Scene pass & HUD separation hooks (VRS foveated rendering + offscreen HUD quad layer + telemetry)
     std::uint32_t deferred_render_gbuffer_rva;
@@ -136,6 +144,13 @@ inline constexpr BuildProfile kSteamProfile_20241212 = {
         /* render_pass_pool_count_rva       */ 0x01C4B2A8u,
         /* dx11_lock_context_rva            */ 0x00CCA650u,
         /* dx11_unlock_context_rva          */ 0x00CCA6C0u,
+        /* game_context_ptr_rva             */ 0x01C5A258u,
+        /* game_context_time_factor         */ 0x48u,
+        /* ux_manager_ptr_rva               */ 0x01BCFEF0u,
+        /* ux_current_selection             */ 0x58u,
+        /* ux_current_screen                */ 0x80u,
+        /* render_motion_blur_rva           */ 0x00C2B560u,
+        /* render_taa_rva                   */ 0x00C2BEF0u,
         /* deferred_render_gbuffer_rva      */ 0x00B8A300u,
         /* tonemapper_render_rva            */ 0x00C64D60u,
         /* hud_renderer_render_rva          */ 0x00BD4F70u,
