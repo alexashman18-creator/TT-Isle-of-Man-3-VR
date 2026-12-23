@@ -73,6 +73,31 @@ struct VrConfig {
     bool handlebar_twist_throttle = false;
     float handlebar_twist_range_deg = 45.0f;
     bool steering_override_stick = false; // 0 = blend with left stick; 1 = override when active
+
+    // [Foveated] NVIDIA Variable Rate Shading (NVAPI D3D11 VRS)
+    int foveated_mode = 2;               // 0=off, 1=low, 2=medium, 3=high
+    float foveated_inner_radius = 0.0f;  // 0.0 = preset default; else 0.15..0.75
+
+    // [HUD] Separated HUD OpenXR quad layer
+    int hud_mode = 0;                    // 0=dash, 1=floating, 2=game (original in-eye HUD)
+    float hud_distance = 0.85f;          // Metres ahead (dash ~0.85, floating ~1.50)
+    float hud_size = 0.75f;              // Width in metres
+    float hud_height = -0.22f;           // Vertical offset in metres
+
+    // [Hands] 3D gloved hands in VR
+    bool hands_visible = true;
+    bool hands_snap_to_bars = true;      // Snap hands to virtual handlebars when HandlebarMode is on
+
+    // [Comfort] Motion comfort options
+    float horizon_lock = 0.0f;           // 0.0 = bike lean, 1.0 = fully level horizon
+    float vignette_strength = 0.0f;      // 0.0 = off, 1.0 = strong speed/turn peripheral vignette
+    float camera_shake_scale = 0.85f;    // 1.0 = raw game shake, 0.0 = max damping
+
+    // [Haptics] Telemetry-driven richer controller rumble
+    float haptics_engine_strength = 0.35f;
+    float haptics_kerb_strength = 0.75f;
+    float haptics_slip_strength = 0.60f;
+    float haptics_landing_strength = 0.90f;
 };
 
 VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path);

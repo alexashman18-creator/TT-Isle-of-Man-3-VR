@@ -1,0 +1,569 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Alex Ashman and TT3 VR contributors
+
+#include "vr/vr_hands.h"
+
+#include <windows.h>
+#include <d3dcompiler.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+#include "logging.h"
+#include "vr/vr_math.h"
+
+namespace tt3_vr {
+
+namespace {
+
+using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*,
+                                      ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT,
+                                      ID3DBlob**, ID3DBlob**);
+
+struct HandVertex {
+    float pos[3];
+    float norm[3];
+    float col[3];
+};
+
+struct alignas(16) HandCB {
+    float mvp[16];    // column-major or row-major (shader uses mul(v, mvp) with row-major transpose)
+    float model[16];  // upper 3x3 used for normal transform
+    float light_dir[4];
+};
+
+const char* kHandShaderSrc = R"(
+cbuffer HandCB : register(b0) {
+    float4x4 mvp;
+    float4x4 model;
+    float4 lightDir;
+};
+
+struct VSIn {
+    float3 pos  : POSITION;
+    float3 norm : NORMAL;
+    float3 col  : COLOR;
+};
+
+struct PSIn {
+    float4 pos  : SV_POSITION;
+    float3 norm : NORMAL;
+    float3 col  : COLOR;
+};
+
+PSIn VSMain(VSIn i) {
+    PSIn o;
+    o.pos = mul(float4(i.pos, 1.0), mvp);
+    o.norm = normalize(mul(float4(i.norm, 0.0), model).xyz);
+    o.col = i.col;
+    return o;
+}
+
+float4 PSMain(PSIn i) : SV_TARGET {
+    float3 n = normalize(i.norm);
+    float3 l = normalize(lightDir.xyz);
+    float ndl = saturate(dot(n, l));
+    float hemi = 0.5 + 0.5 * n.y;
+    float3 ambient = lerp(float3(0.14, 0.14, 0.17), float3(0.32, 0.34, 0.38), hemi);
+    float3 lit = i.col * (ambient + ndl * 0.85);
+    // Subtle leather specular sheen
+    float3 h = normalize(l + float3(0.0, 0.3, 0.95));
+    float spec = pow(saturate(dot(n, h)), 24.0) * 0.18;
+    return float4(lit + spec, 1.0);
+}
+)";
+
+template <typename T>
+void SafeRelease(T*& ptr) {
+    if (ptr) {
+        ptr->Release();
+        ptr = nullptr;
+    }
+}
+
+void AppendBox(std::vector<HandVertex>& verts, std::vector<uint16_t>& indices,
+               float cx, float cy, float cz,
+               float sx, float sy, float sz,
+               float rx_deg, float ry_deg, float rz_deg,
+               float cr, float cg, float cb) {
+    const float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
+    const float rx = rx_deg * 0.0174532925f;
+    const float ry = ry_deg * 0.0174532925f;
+    const float rz = rz_deg * 0.0174532925f;
+
+    const float cxr = std::cos(rx), sxr = std::sin(rx);
+    const float cyr = std::cos(ry), syr = std::sin(ry);
+    const float czr = std::cos(rz), szr = std::sin(rz);
+
+    auto rot = [&](float x, float y, float z, float out[3]) {
+        // Rz * Ry * Rx
+        float y1 = y * cxr - z * sxr;
+        float z1 = y * sxr + z * cxr;
+        float x1 = x;
+        float x2 = x1 * cyr + z1 * syr;
+        float z2 = -x1 * syr + z1 * cyr;
+        float y2 = y1;
+        out[0] = x2 * czr - y2 * szr;
+        out[1] = x2 * szr + y2 * czr;
+        out[2] = z2;
+    };
+
+    struct Face {
+        float n[3];
+        float v[4][3];
+    };
+    const Face faces[6] = {
+        {{ 0,  0,  1}, {{-hx,-hy, hz}, { hx,-hy, hz}, { hx, hy, hz}, {-hx, hy, hz}}},
+        {{ 0,  0, -1}, {{ hx,-hy,-hz}, {-hx,-hy,-hz}, {-hx, hy,-hz}, { hx, hy,-hz}}},
+        {{ 1,  0,  0}, {{ hx,-hy, hz}, { hx,-hy,-hz}, { hx, hy,-hz}, { hx, hy, hz}}},
+        {{-1,  0,  0}, {{-hx,-hy,-hz}, {-hx,-hy, hz}, {-hx, hy, hz}, {-hx, hy,-hz}}},
+        {{ 0,  1,  0}, {{-hx, hy, hz}, { hx, hy, hz}, { hx, hy,-hz}, {-hx, hy,-hz}}},
+        {{ 0, -1,  0}, {{-hx,-hy,-hz}, { hx,-hy,-hz}, { hx,-hy, hz}, {-hx,-hy, hz}}},
+    };
+
+    for (int f = 0; f < 6; ++f) {
+        const uint16_t base = static_cast<uint16_t>(verts.size());
+        float rn[3];
+        rot(faces[f].n[0], faces[f].n[1], faces[f].n[2], rn);
+        for (int k = 0; k < 4; ++k) {
+            float rp[3];
+            rot(faces[f].v[k][0], faces[f].v[k][1], faces[f].v[k][2], rp);
+            HandVertex hv{};
+            hv.pos[0] = rp[0] + cx;
+            hv.pos[1] = rp[1] + cy;
+            hv.pos[2] = rp[2] + cz;
+            hv.norm[0] = rn[0];
+            hv.norm[1] = rn[1];
+            hv.norm[2] = rn[2];
+            hv.col[0] = cr;
+            hv.col[1] = cg;
+            hv.col[2] = cb;
+            verts.push_back(hv);
+        }
+        indices.push_back(base + 0);
+        indices.push_back(base + 1);
+        indices.push_back(base + 2);
+        indices.push_back(base + 0);
+        indices.push_back(base + 2);
+        indices.push_back(base + 3);
+    }
+}
+
+void Mat4Mul(const float a[16], const float b[16], float out[16]) {
+    float r[16]{};
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            float s = 0.0f;
+            for (int k = 0; k < 4; ++k) s += a[row * 4 + k] * b[k * 4 + col];
+            r[row * 4 + col] = s;
+        }
+    }
+    std::memcpy(out, r, sizeof(r));
+}
+
+void Mat4Transpose(const float m[16], float out[16]) {
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            out[r * 4 + c] = m[c * 4 + r];
+}
+
+// Right-handed OpenXR projection matrix with D3D11 depth [0, 1] (row-major, column-vector).
+void BuildXrProjectionD3D11(const XrFovf& fov, float z_near, float z_far, float out[16]) {
+    const float l = std::tan(fov.angleLeft);
+    const float r = std::tan(fov.angleRight);
+    const float u = std::tan(fov.angleUp);
+    const float d = std::tan(fov.angleDown);
+    const float w = r - l;
+    const float h = u - d;
+    std::memset(out, 0, sizeof(float) * 16);
+    if (std::fabs(w) < 1e-5f || std::fabs(h) < 1e-5f) {
+        out[0] = out[5] = out[10] = out[15] = 1.0f;
+        return;
+    }
+    out[0] = 2.0f / w;
+    out[2] = (r + l) / w;
+    out[5] = 2.0f / h;
+    out[6] = (u + d) / h;
+    out[10] = -z_far / (z_far - z_near);
+    out[11] = -(z_far * z_near) / (z_far - z_near);
+    out[14] = -1.0f;
+}
+
+void PoseToMat4(const XrPosef& pose, float mirror_x, float out[16]) {
+    float r[9];
+    QuatToMat3({pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w}, r);
+    out[0]  = r[0] * mirror_x; out[1]  = r[1]; out[2]  = r[2]; out[3]  = pose.position.x;
+    out[4]  = r[3] * mirror_x; out[5]  = r[4]; out[6]  = r[5]; out[7]  = pose.position.y;
+    out[8]  = r[6] * mirror_x; out[9]  = r[7]; out[10] = r[8]; out[11] = pose.position.z;
+    out[12] = 0.0f;            out[13] = 0.0f; out[14] = 0.0f; out[15] = 1.0f;
+}
+
+void PoseToViewMat4(const XrPosef& pose, float out[16]) {
+    float r[9];
+    QuatToMat3({pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w}, r);
+    float world[12] = {
+        r[0], r[1], r[2], pose.position.x,
+        r[3], r[4], r[5], pose.position.y,
+        r[6], r[7], r[8], pose.position.z,
+    };
+    RigidViewMatrix44(world, out);
+}
+
+}  // namespace
+
+VrHandsRenderer::~VrHandsRenderer() {
+    Shutdown();
+}
+
+bool VrHandsRenderer::BuildHandMesh() {
+    // Procedural right-hand racing glove in grip-pose local coordinates (+X right, +Y up, -Z forward).
+    std::vector<HandVertex> verts;
+    std::vector<uint16_t> indices;
+
+    // Dark matte racing leather, carbon knuckle armor, crimson cuff accent
+    const float lr = 0.14f, lg = 0.15f, lb = 0.18f;
+    const float cr = 0.28f, cg = 0.30f, cb = 0.34f;
+    const float rr = 0.78f, rg = 0.14f, rb = 0.14f;
+
+    // Forearm / gauntlet cuff
+    AppendBox(verts, indices, 0.000f, -0.008f,  0.110f, 0.072f, 0.056f, 0.095f, -5.0f, 0.0f, 0.0f, lr, lg, lb);
+    // Crimson racing cuff stripe
+    AppendBox(verts, indices, 0.000f, -0.004f,  0.072f, 0.075f, 0.059f, 0.016f, -5.0f, 0.0f, 0.0f, rr, rg, rb);
+    // Palm / back of hand
+    AppendBox(verts, indices, 0.000f,  0.002f,  0.012f, 0.084f, 0.036f, 0.090f,  0.0f, 0.0f, 0.0f, lr, lg, lb);
+    // Carbon knuckle protector bar
+    AppendBox(verts, indices, 0.000f,  0.021f, -0.026f, 0.086f, 0.014f, 0.024f,  8.0f, 0.0f, 0.0f, cr, cg, cb);
+
+    // 4 curled fingers gripping a motorcycle handlebar (index -> pinky)
+    const float fx[4] = {-0.030f, -0.010f, 0.010f, 0.029f};
+    const float fl[4] = { 0.044f,  0.048f, 0.045f, 0.038f};
+    for (int i = 0; i < 4; ++i) {
+        // Proximal phalanx angled forward-down
+        AppendBox(verts, indices, fx[i], -0.004f, -0.050f, 0.016f, 0.017f, fl[i], -42.0f, 0.0f, 0.0f, lr, lg, lb);
+        // Distal curled segment wrapping under grip
+        AppendBox(verts, indices, fx[i], -0.030f, -0.056f, 0.015f, 0.015f, 0.034f, -115.0f, 0.0f, 0.0f, cr, cg, cb);
+    }
+
+    // Thumb wrapped inward around bar (-X side for right hand)
+    AppendBox(verts, indices, -0.048f, -0.008f, -0.008f, 0.020f, 0.020f, 0.042f, -20.0f, 32.0f, 0.0f, lr, lg, lb);
+    AppendBox(verts, indices, -0.054f, -0.022f, -0.036f, 0.018f, 0.018f, 0.032f, -55.0f, 50.0f, 0.0f, cr, cg, cb);
+
+    D3D11_BUFFER_DESC vbd{};
+    vbd.ByteWidth = static_cast<UINT>(verts.size() * sizeof(HandVertex));
+    vbd.Usage = D3D11_USAGE_IMMUTABLE;
+    vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vinit{verts.data(), 0, 0};
+    if (FAILED(device_->CreateBuffer(&vbd, &vinit, &vb_))) return false;
+
+    D3D11_BUFFER_DESC ibd{};
+    ibd.ByteWidth = static_cast<UINT>(indices.size() * sizeof(uint16_t));
+    ibd.Usage = D3D11_USAGE_IMMUTABLE;
+    ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA iinit{indices.data(), 0, 0};
+    if (FAILED(device_->CreateBuffer(&ibd, &iinit, &ib_))) return false;
+
+    index_count_ = static_cast<uint32_t>(indices.size());
+    return true;
+}
+
+bool VrHandsRenderer::Initialize(ID3D11Device* device, ID3D11DeviceContext* context) {
+    if (ready_) return true;
+    if (!device || !context) return false;
+    device_ = device;
+    context_ = context;
+
+    HMODULE compiler = LoadLibraryA("d3dcompiler_47.dll");
+    if (!compiler) compiler = LoadLibraryA("d3dcompiler_43.dll");
+    if (!compiler) {
+        Log::Line("[hands] d3dcompiler_47.dll not found — visible hands disabled");
+        return false;
+    }
+    auto compile_fn = reinterpret_cast<D3DCompileFn>(GetProcAddress(compiler, "D3DCompile"));
+    if (!compile_fn) {
+        Log::Line("[hands] D3DCompile missing — visible hands disabled");
+        return false;
+    }
+
+    ID3DBlob* vs_blob = nullptr;
+    ID3DBlob* ps_blob = nullptr;
+    ID3DBlob* err_blob = nullptr;
+    HRESULT hr = compile_fn(kHandShaderSrc, std::strlen(kHandShaderSrc), "tt3_hands.hlsl",
+                            nullptr, nullptr, "VSMain", "vs_5_0", 0, 0, &vs_blob, &err_blob);
+    if (FAILED(hr) || !vs_blob) {
+        Log::Line("[hands] VS compile failed (hr=0x%08lx): %s", static_cast<unsigned long>(hr),
+                  err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "unknown");
+        SafeRelease(err_blob);
+        return false;
+    }
+    SafeRelease(err_blob);
+
+    hr = compile_fn(kHandShaderSrc, std::strlen(kHandShaderSrc), "tt3_hands.hlsl",
+                    nullptr, nullptr, "PSMain", "ps_5_0", 0, 0, &ps_blob, &err_blob);
+    if (FAILED(hr) || !ps_blob) {
+        Log::Line("[hands] PS compile failed (hr=0x%08lx)", static_cast<unsigned long>(hr));
+        SafeRelease(vs_blob);
+        SafeRelease(err_blob);
+        return false;
+    }
+    SafeRelease(err_blob);
+
+    if (FAILED(device_->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &vs_))
+        || FAILED(device_->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &ps_))) {
+        SafeRelease(vs_blob);
+        SafeRelease(ps_blob);
+        Shutdown();
+        return false;
+    }
+
+    D3D11_INPUT_ELEMENT_DESC elems[3] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR",    0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    };
+    hr = device_->CreateInputLayout(elems, 3, vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), &layout_);
+    SafeRelease(vs_blob);
+    SafeRelease(ps_blob);
+    if (FAILED(hr)) {
+        Shutdown();
+        return false;
+    }
+
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = sizeof(HandCB);
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device_->CreateBuffer(&cbd, nullptr, &cb_))) {
+        Shutdown();
+        return false;
+    }
+
+    D3D11_RASTERIZER_DESC rsd{};
+    rsd.FillMode = D3D11_FILL_SOLID;
+    rsd.CullMode = D3D11_CULL_BACK;
+    rsd.FrontCounterClockwise = TRUE;
+    rsd.DepthClipEnable = TRUE;
+    device_->CreateRasterizerState(&rsd, &rs_right_);
+    rsd.FrontCounterClockwise = FALSE;  // Mirrored X flips triangle winding for left hand
+    device_->CreateRasterizerState(&rsd, &rs_left_);
+
+    D3D11_DEPTH_STENCIL_DESC dsd{};
+    dsd.DepthEnable = TRUE;
+    dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+    dsd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+    device_->CreateDepthStencilState(&dsd, &dss_);
+
+    D3D11_BLEND_DESC bsd{};
+    bsd.RenderTarget[0].BlendEnable = FALSE;
+    bsd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    device_->CreateBlendState(&bsd, &bs_);
+
+    if (!BuildHandMesh()) {
+        Shutdown();
+        return false;
+    }
+
+    ready_ = true;
+    Log::Line("[hands] SUCCESS: 3D gloved hands renderer initialized (%u indices)", index_count_);
+    return true;
+}
+
+bool VrHandsRenderer::EnsureDepthBuffer(uint32_t width, uint32_t height) {
+    if (depth_dsv_ && depth_w_ == width && depth_h_ == height) return true;
+    SafeRelease(depth_dsv_);
+    SafeRelease(depth_tex_);
+    depth_w_ = depth_h_ = 0;
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = width;
+    td.Height = height;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, &depth_tex_)) || !depth_tex_) return false;
+    if (FAILED(device_->CreateDepthStencilView(depth_tex_, nullptr, &depth_dsv_)) || !depth_dsv_) {
+        SafeRelease(depth_tex_);
+        return false;
+    }
+    depth_w_ = width;
+    depth_h_ = height;
+    return true;
+}
+
+void VrHandsRenderer::Shutdown() {
+    SafeRelease(depth_dsv_);
+    SafeRelease(depth_tex_);
+    SafeRelease(bs_);
+    SafeRelease(dss_);
+    SafeRelease(rs_left_);
+    SafeRelease(rs_right_);
+    SafeRelease(cb_);
+    SafeRelease(ib_);
+    SafeRelease(vb_);
+    SafeRelease(layout_);
+    SafeRelease(ps_);
+    SafeRelease(vs_);
+    ready_ = false;
+    depth_w_ = depth_h_ = 0;
+}
+
+void VrHandsRenderer::RenderToEye(ID3D11RenderTargetView* eye_rtv,
+                                  uint32_t width,
+                                  uint32_t height,
+                                  const XrPosef& eye_pose,
+                                  const XrFovf& eye_fov,
+                                  const HandsRenderParams& params) {
+    if (!ready_ || !params.visible || !eye_rtv || width == 0 || height == 0) return;
+
+    XrPosef poses[2]{params.left_pose, params.right_pose};
+    bool valid[2]{params.left_valid, params.right_valid};
+
+    // Optional snap-to-handlebars mode: place gloved hands cleanly onto virtual motorcycle grips.
+    if (params.handlebar_mode && params.snap_to_bars && params.has_bar_center) {
+        const Quat bar_q = QuatNormalize({params.bar_yaw_q.x, params.bar_yaw_q.y,
+                                          params.bar_yaw_q.z, params.bar_yaw_q.w});
+        // Rotate handlebar around forward (-Z) by bar_roll_rad
+        const float half_r = 0.5f * params.bar_roll_rad;
+        const Quat q_roll{0.0f, 0.0f, -std::sin(half_r), std::cos(half_r)};
+        const Quat q_bar = QuatNormalize(QuatMul(bar_q, q_roll));
+
+        const float half_span = 0.27f;  // 54 cm sportbike clip-on grip span
+        const Vec3 l_off = QuatRotate(q_bar, {-half_span, 0.0f, 0.0f});
+        const Vec3 r_off = QuatRotate(q_bar, {+half_span, 0.0f, 0.0f});
+
+        // Slight inward grip angle + right-wrist throttle twist
+        const float twist_rad = -params.throttle * 0.45f;
+        const Quat q_l_grip = QuatNormalize(QuatMul(q_bar, {0.0f, -0.10f, 0.0f, 0.995f}));
+        const Quat q_r_twist{std::sin(0.5f * twist_rad), 0.0f, 0.0f, std::cos(0.5f * twist_rad)};
+        const Quat q_r_grip = QuatNormalize(QuatMul(QuatMul(q_bar, {0.0f, 0.10f, 0.0f, 0.995f}), q_r_twist));
+
+        poses[0].position = {params.bar_center.x + l_off.x, params.bar_center.y + l_off.y, params.bar_center.z + l_off.z};
+        poses[0].orientation = {q_l_grip.x, q_l_grip.y, q_l_grip.z, q_l_grip.w};
+        valid[0] = true;
+
+        poses[1].position = {params.bar_center.x + r_off.x, params.bar_center.y + r_off.y, params.bar_center.z + r_off.z};
+        poses[1].orientation = {q_r_grip.x, q_r_grip.y, q_r_grip.z, q_r_grip.w};
+        valid[1] = true;
+    }
+
+    if (!valid[0] && !valid[1]) return;
+    if (!EnsureDepthBuffer(width, height)) return;
+
+    // Save D3D11 state
+    ID3D11RenderTargetView* prev_rtv = nullptr;
+    ID3D11DepthStencilView* prev_dsv = nullptr;
+    context_->OMGetRenderTargets(1, &prev_rtv, &prev_dsv);
+
+    UINT prev_vp_count = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    D3D11_VIEWPORT prev_vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+    context_->RSGetViewports(&prev_vp_count, prev_vps);
+
+    ID3D11VertexShader* prev_vs = nullptr;
+    ID3D11PixelShader* prev_ps = nullptr;
+    ID3D11InputLayout* prev_il = nullptr;
+    ID3D11Buffer* prev_vb = nullptr;
+    UINT prev_stride = 0, prev_offset = 0;
+    ID3D11Buffer* prev_ib = nullptr;
+    DXGI_FORMAT prev_ib_fmt = DXGI_FORMAT_R16_UINT;
+    UINT prev_ib_off = 0;
+    D3D11_PRIMITIVE_TOPOLOGY prev_topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    ID3D11Buffer* prev_vs_cb = nullptr;
+    ID3D11RasterizerState* prev_rs = nullptr;
+    ID3D11DepthStencilState* prev_dss = nullptr;
+    UINT prev_stencil_ref = 0;
+    ID3D11BlendState* prev_bs = nullptr;
+    float prev_bf[4]{};
+    UINT prev_sm = 0xFFFFFFFFu;
+
+    context_->VSGetShader(&prev_vs, nullptr, nullptr);
+    context_->PSGetShader(&prev_ps, nullptr, nullptr);
+    context_->IAGetInputLayout(&prev_il);
+    context_->IAGetVertexBuffers(0, 1, &prev_vb, &prev_stride, &prev_offset);
+    context_->IAGetIndexBuffer(&prev_ib, &prev_ib_fmt, &prev_ib_off);
+    context_->IAGetPrimitiveTopology(&prev_topo);
+    context_->VSGetConstantBuffers(0, 1, &prev_vs_cb);
+    context_->RSGetState(&prev_rs);
+    context_->OMGetDepthStencilState(&prev_dss, &prev_stencil_ref);
+    context_->OMGetBlendState(&prev_bs, prev_bf, &prev_sm);
+
+    // Setup pipeline
+    context_->ClearDepthStencilView(depth_dsv_, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    context_->OMSetRenderTargets(1, &eye_rtv, depth_dsv_);
+    D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    context_->RSSetViewports(1, &vp);
+
+    const float blend_zero[4] = {0, 0, 0, 0};
+    context_->OMSetBlendState(bs_, blend_zero, 0xFFFFFFFFu);
+    context_->OMSetDepthStencilState(dss_, 0);
+    context_->IASetInputLayout(layout_);
+    const UINT stride = sizeof(HandVertex);
+    const UINT offset = 0;
+    context_->IASetVertexBuffers(0, 1, &vb_, &stride, &offset);
+    context_->IASetIndexBuffer(ib_, DXGI_FORMAT_R16_UINT, 0);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(vs_, nullptr, 0);
+    context_->PSSetShader(ps_, nullptr, 0);
+    context_->VSSetConstantBuffers(0, 1, &cb_);
+    context_->PSSetConstantBuffers(0, 1, &cb_);
+
+    float view[16]{}, proj[16]{}, vp_mat[16]{};
+    PoseToViewMat4(eye_pose, view);
+    BuildXrProjectionD3D11(eye_fov, 0.02f, 10.0f, proj);
+    Mat4Mul(proj, view, vp_mat);
+
+    for (int h = 0; h < 2; ++h) {
+        if (!valid[h]) continue;
+        float model[16]{}, mvp[16]{};
+        PoseToMat4(poses[h], (h == 0) ? -1.0f : 1.0f, model);
+        Mat4Mul(vp_mat, model, mvp);
+
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (SUCCEEDED(context_->Map(cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            auto* cb = reinterpret_cast<HandCB*>(mapped.pData);
+            Mat4Transpose(mvp, cb->mvp);
+            Mat4Transpose(model, cb->model);
+            cb->light_dir[0] = 0.25f;
+            cb->light_dir[1] = 0.85f;
+            cb->light_dir[2] = 0.45f;
+            cb->light_dir[3] = 0.0f;
+            context_->Unmap(cb_, 0);
+        }
+
+        context_->RSSetState(h == 0 ? rs_left_ : rs_right_);
+        context_->DrawIndexed(index_count_, 0, 0);
+    }
+
+    // Restore D3D11 state
+    context_->OMSetRenderTargets(1, &prev_rtv, prev_dsv);
+    context_->RSSetViewports(prev_vp_count, prev_vps);
+    context_->VSSetShader(prev_vs, nullptr, 0);
+    context_->PSSetShader(prev_ps, nullptr, 0);
+    context_->IASetInputLayout(prev_il);
+    context_->IASetVertexBuffers(0, 1, &prev_vb, &prev_stride, &prev_offset);
+    context_->IASetIndexBuffer(prev_ib, prev_ib_fmt, prev_ib_off);
+    context_->IASetPrimitiveTopology(prev_topo);
+    context_->VSSetConstantBuffers(0, 1, &prev_vs_cb);
+    context_->PSSetConstantBuffers(0, 1, &prev_vs_cb);
+    context_->RSSetState(prev_rs);
+    context_->OMSetDepthStencilState(prev_dss, prev_stencil_ref);
+    context_->OMSetBlendState(prev_bs, prev_bf, prev_sm);
+
+    SafeRelease(prev_rtv);
+    SafeRelease(prev_dsv);
+    SafeRelease(prev_vs);
+    SafeRelease(prev_ps);
+    SafeRelease(prev_il);
+    SafeRelease(prev_vb);
+    SafeRelease(prev_ib);
+    SafeRelease(prev_vs_cb);
+    SafeRelease(prev_rs);
+    SafeRelease(prev_dss);
+    SafeRelease(prev_bs);
+}
+
+}  // namespace tt3_vr

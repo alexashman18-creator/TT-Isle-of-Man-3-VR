@@ -17,8 +17,18 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "vr/vr_hands.h"
 
 namespace tt3_vr {
+
+struct HudQuadLayerParams {
+    ID3D11ShaderResourceView* srv = nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    XrPosef pose{};
+    float size_width_m = 0.75f;
+    float size_height_m = 0.42f;
+};
 
 struct EyePoseState {
     XrPosef pose{};
@@ -84,7 +94,10 @@ public:
                               const uint32_t* overlay_rgba = nullptr,
                               uint32_t overlay_w = 0,
                               uint32_t overlay_h = 0,
-                              const XrPosef* overlay_pose = nullptr);
+                              const XrPosef* overlay_pose = nullptr,
+                              float vignette_strength = 0.0f,
+                              const HudQuadLayerParams* hud_layer = nullptr,
+                              const HandsRenderParams* hands_params = nullptr);
 
     // Same-frame dual-eye stereo: captures Eye 0 (Left) backbuffer into a persistent GPU texture
     // between Pass 0 and Pass 1, then submits both Left and Right eyes in one xrEndFrame.
@@ -97,7 +110,10 @@ public:
                                    const uint32_t* overlay_rgba = nullptr,
                                    uint32_t overlay_w = 0,
                                    uint32_t overlay_h = 0,
-                                   const XrPosef* overlay_pose = nullptr);
+                                   const XrPosef* overlay_pose = nullptr,
+                                   float vignette_strength = 0.0f,
+                                   const HudQuadLayerParams* hud_layer = nullptr,
+                                   const HandsRenderParams* hands_params = nullptr);
     void RecordDualCpuTimings(double eye0_ms, double eye1_ms);
 
     // Latest predicted poses/FOVs for the next game frame.
@@ -113,6 +129,8 @@ public:
     uint32_t RecommendedHeight() const { return rec_height_; }
     uint32_t BackbufferWidth() const { return copy_w_; }
     uint32_t BackbufferHeight() const { return copy_h_; }
+    ID3D11Device* Device() const { return device_; }
+    ID3D11DeviceContext* Context() const { return context_; }
 
 private:
     bool LoadLoaderAndProcs(const std::wstring& exe_dir);
@@ -125,15 +143,18 @@ private:
     void SyncActions(XrTime predicted_display_time);
     void ApplyPendingHaptics();
     bool EnsureOverlaySwapchain(uint32_t w, uint32_t h);
+    bool EnsureHudSwapchain(uint32_t w, uint32_t h);
     bool EnsureStagingCopy(ID3D11Texture2D* backbuffer);
     bool EnsureLeftEyeCopy(ID3D11Texture2D* backbuffer);
     bool EnsurePerfQueries();
     void ReleasePerfQueries();
     bool BlitSrvToRtv(ID3D11ShaderResourceView* src_srv, uint32_t src_w, uint32_t src_h,
                       ID3D11RenderTargetView* dst_rtv, uint32_t dst_w, uint32_t dst_h,
-                      bool fxaa_enabled, float sharpen_strength);
+                      bool fxaa_enabled, float sharpen_strength,
+                      float vignette_strength = 0.0f, bool hud_alpha_mode = false);
     bool BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv,
-                          uint32_t w, uint32_t h, bool fxaa_enabled, float sharpen_strength);
+                          uint32_t w, uint32_t h, bool fxaa_enabled, float sharpen_strength,
+                          float vignette_strength = 0.0f);
     bool SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                              bool dual_eye,
                              int eye_index,
@@ -145,7 +166,10 @@ private:
                              const uint32_t* overlay_rgba,
                              uint32_t overlay_w,
                              uint32_t overlay_h,
-                             const XrPosef* overlay_pose);
+                             const XrPosef* overlay_pose,
+                             float vignette_strength,
+                             const HudQuadLayerParams* hud_layer,
+                             const HandsRenderParams* hands_params);
 
     HMODULE loader_mod_ = nullptr;
     PFN_xrGetInstanceProcAddr pfn_get_proc_ = nullptr;
@@ -221,6 +245,16 @@ private:
     uint32_t overlay_h_ = 0;
     bool overlay_is_bgra_ = false;
     std::vector<uint32_t> overlay_scratch_;
+
+    // Dedicated HUD Quad Swapchain (Feature 2: Dash / Floating HUD)
+    XrSwapchain hud_sc_ = XR_NULL_HANDLE;
+    std::vector<XrSwapchainImageD3D11KHR> hud_images_;
+    std::vector<ID3D11RenderTargetView*> hud_rtvs_;
+    uint32_t hud_w_ = 0;
+    uint32_t hud_h_ = 0;
+
+    // 3D Gloved Hands Renderer (Feature 3)
+    VrHandsRenderer hands_renderer_;
 
     // OpenXR Actions (Oculus Touch / Quest 3)
     bool actions_ready_ = false;

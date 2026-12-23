@@ -248,6 +248,59 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.handlebar_twist_range_deg = std::clamp(ReadFloat(L"Steering", L"HandlebarTwistRangeDeg", 45.0f, p), 15.0f, 90.0f);
     c.steering_override_stick = ReadIntHexOrDec(L"Steering", L"OverrideStick", 0, p) != 0;
 
+    // [Foveated]
+    {
+        std::string fv = ReadStr(L"Foveated", L"Foveated", "medium", p);
+        for (auto& ch : fv) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (fv == "off" || fv == "0") c.foveated_mode = 0;
+        else if (fv == "low" || fv == "1") c.foveated_mode = 1;
+        else if (fv == "high" || fv == "3") c.foveated_mode = 3;
+        else c.foveated_mode = 2;
+        AppendIfMissing(L"Foveated", L"Foveated", L"medium", p);
+    }
+    c.foveated_inner_radius = std::clamp(ReadFloat(L"Foveated", L"FoveatedInnerRadius", 0.0f, p), 0.0f, 0.75f);
+    AppendIfMissing(L"Foveated", L"FoveatedInnerRadius", L"0.00", p);
+
+    // [HUD]
+    {
+        std::string hm = ReadStr(L"HUD", L"HudMode", "dash", p);
+        for (auto& ch : hm) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (hm == "floating" || hm == "1") c.hud_mode = 1;
+        else if (hm == "game" || hm == "2") c.hud_mode = 2;
+        else c.hud_mode = 0;
+        AppendIfMissing(L"HUD", L"HudMode", L"dash", p);
+    }
+    c.hud_distance = std::clamp(ReadFloat(L"HUD", L"HudDistance", 0.85f, p), 0.35f, 3.00f);
+    AppendIfMissing(L"HUD", L"HudDistance", L"0.85", p);
+    c.hud_size = std::clamp(ReadFloat(L"HUD", L"HudSize", 0.75f, p), 0.30f, 2.50f);
+    AppendIfMissing(L"HUD", L"HudSize", L"0.75", p);
+    c.hud_height = std::clamp(ReadFloat(L"HUD", L"HudHeight", -0.22f, p), -0.80f, 0.80f);
+    AppendIfMissing(L"HUD", L"HudHeight", L"-0.22", p);
+
+    // [Hands]
+    c.hands_visible = ReadIntHexOrDec(L"Hands", L"HandsVisible", 1, p) != 0;
+    AppendIfMissing(L"Hands", L"HandsVisible", L"1", p);
+    c.hands_snap_to_bars = ReadIntHexOrDec(L"Hands", L"HandsSnapToBars", 1, p) != 0;
+    AppendIfMissing(L"Hands", L"HandsSnapToBars", L"1", p);
+
+    // [Comfort]
+    c.horizon_lock = std::clamp(ReadFloat(L"Comfort", L"HorizonLock", 0.0f, p), 0.0f, 1.0f);
+    AppendIfMissing(L"Comfort", L"HorizonLock", L"0.00", p);
+    c.vignette_strength = std::clamp(ReadFloat(L"Comfort", L"VignetteStrength", 0.0f, p), 0.0f, 1.0f);
+    AppendIfMissing(L"Comfort", L"VignetteStrength", L"0.00", p);
+    c.camera_shake_scale = std::clamp(ReadFloat(L"Comfort", L"CameraShakeScale", 0.85f, p), 0.0f, 1.0f);
+    AppendIfMissing(L"Comfort", L"CameraShakeScale", L"0.85", p);
+
+    // [Haptics]
+    c.haptics_engine_strength = std::clamp(ReadFloat(L"Haptics", L"EngineStrength", 0.35f, p), 0.0f, 1.0f);
+    AppendIfMissing(L"Haptics", L"EngineStrength", L"0.35", p);
+    c.haptics_kerb_strength = std::clamp(ReadFloat(L"Haptics", L"KerbStrength", 0.75f, p), 0.0f, 1.0f);
+    AppendIfMissing(L"Haptics", L"KerbStrength", L"0.75", p);
+    c.haptics_slip_strength = std::clamp(ReadFloat(L"Haptics", L"SlipStrength", 0.60f, p), 0.0f, 1.0f);
+    AppendIfMissing(L"Haptics", L"SlipStrength", L"0.60", p);
+    c.haptics_landing_strength = std::clamp(ReadFloat(L"Haptics", L"LandingStrength", 0.90f, p), 0.0f, 1.0f);
+    AppendIfMissing(L"Haptics", L"LandingStrength", L"0.90", p);
+
     return c;
 }
 
@@ -278,6 +331,28 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteFloat(L"Steering", L"HandlebarSmoothing", c.handlebar_smoothing, p);
     WriteInt(L"Steering", L"HandlebarTwistThrottle", c.handlebar_twist_throttle ? 1 : 0, p);
     WriteInt(L"Steering", L"OverrideStick", c.steering_override_stick ? 1 : 0, p);
+
+    static const wchar_t* kFovNames[4] = {L"off", L"low", L"medium", L"high"};
+    WritePrivateProfileStringW(L"Foveated", L"Foveated", kFovNames[std::clamp(c.foveated_mode, 0, 3)], p);
+    WriteFloat(L"Foveated", L"FoveatedInnerRadius", c.foveated_inner_radius, p);
+
+    static const wchar_t* kHudNames[3] = {L"dash", L"floating", L"game"};
+    WritePrivateProfileStringW(L"HUD", L"HudMode", kHudNames[std::clamp(c.hud_mode, 0, 2)], p);
+    WriteFloat(L"HUD", L"HudDistance", c.hud_distance, p);
+    WriteFloat(L"HUD", L"HudSize", c.hud_size, p);
+    WriteFloat(L"HUD", L"HudHeight", c.hud_height, p);
+
+    WriteInt(L"Hands", L"HandsVisible", c.hands_visible ? 1 : 0, p);
+    WriteInt(L"Hands", L"HandsSnapToBars", c.hands_snap_to_bars ? 1 : 0, p);
+
+    WriteFloat(L"Comfort", L"HorizonLock", c.horizon_lock, p);
+    WriteFloat(L"Comfort", L"VignetteStrength", c.vignette_strength, p);
+    WriteFloat(L"Comfort", L"CameraShakeScale", c.camera_shake_scale, p);
+
+    WriteFloat(L"Haptics", L"EngineStrength", c.haptics_engine_strength, p);
+    WriteFloat(L"Haptics", L"KerbStrength", c.haptics_kerb_strength, p);
+    WriteFloat(L"Haptics", L"SlipStrength", c.haptics_slip_strength, p);
+    WriteFloat(L"Haptics", L"LandingStrength", c.haptics_landing_strength, p);
     return true;
 }
 

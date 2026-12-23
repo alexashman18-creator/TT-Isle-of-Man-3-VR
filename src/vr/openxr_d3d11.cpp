@@ -36,6 +36,9 @@ cbuffer BlitParams : register(b0) {
     float2 texelSize;
     float sharpen;
     float fxaaEnabled;
+    float vignetteStrength;
+    float hudAlphaMode;
+    float2 _pad0;
 };
 
 float3 ToPerceptual(float3 c) {
@@ -56,8 +59,23 @@ float3 SamplePerceptual(float2 uv) {
 }
 
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    if (hudAlphaMode > 0.5) {
+        float4 c = srcTex.Sample(srcSamp, uv);
+        float lumAlpha = saturate(max(c.r, max(c.g, c.b)) * 4.0);
+        return float4(c.rgb, max(c.a, lumAlpha));
+    }
+
+    float vig = 1.0;
+    if (vignetteStrength > 0.001) {
+        float2 dv = (uv - 0.5) * 2.0;
+        float dist = length(dv);
+        float innerR = 0.88 - 0.36 * saturate(vignetteStrength);
+        vig = 1.0 - smoothstep(innerR, innerR + 0.52, dist) * saturate(vignetteStrength) * 0.92;
+    }
+
     if (fxaaEnabled < 0.5 && sharpen <= 0.001) {
-        return srcTex.Sample(srcSamp, uv);
+        float4 s = srcTex.Sample(srcSamp, uv);
+        return float4(s.rgb * vig, s.a);
     }
 
     float3 pM = SamplePerceptual(uv);
@@ -177,7 +195,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
         center = saturate((center + (pN + pS + pE + pW) * w) * rcpW);
     }
 
-    return float4(ToLinear(center), 1.0);
+    return float4(ToLinear(center) * vig, 1.0);
 }
 )";
 
@@ -336,11 +354,12 @@ bool OpenXrD3D11::CreateBlitPipeline() {
     device_->CreateBlendState(&bd, &blit_bs_);
 
     D3D11_BUFFER_DESC cbd{};
-    cbd.ByteWidth = 16;
+    cbd.ByteWidth = 32;
     cbd.Usage = D3D11_USAGE_DEFAULT;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     device_->CreateBuffer(&cbd, nullptr, &blit_cb_);
 
+    hands_renderer_.Initialize(device_, context_);
     return blit_vs_ && blit_ps_ && blit_sampler_ && blit_point_sampler_ && blit_rs_ && blit_dss_ && blit_bs_ && blit_cb_;
 }
 
@@ -885,15 +904,17 @@ void OpenXrD3D11::RecordDualCpuTimings(double eye0_ms, double eye1_ms) {
 }
 
 bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv,
-                                   uint32_t w, uint32_t h, bool fxaa_enabled, float sharpen_strength) {
+                                   uint32_t w, uint32_t h, bool fxaa_enabled, float sharpen_strength,
+                                   float vignette_strength) {
     if (!EnsureStagingCopy(src_tex)) return false;
     context_->CopyResource(copy_tex_, src_tex);
-    return BlitSrvToRtv(copy_srv_, copy_w_, copy_h_, dst_rtv, w, h, fxaa_enabled, sharpen_strength);
+    return BlitSrvToRtv(copy_srv_, copy_w_, copy_h_, dst_rtv, w, h, fxaa_enabled, sharpen_strength, vignette_strength, false);
 }
 
 bool OpenXrD3D11::BlitSrvToRtv(ID3D11ShaderResourceView* src_srv, uint32_t src_w, uint32_t src_h,
                                ID3D11RenderTargetView* dst_rtv, uint32_t w, uint32_t h,
-                               bool fxaa_enabled, float sharpen_strength) {
+                               bool fxaa_enabled, float sharpen_strength,
+                               float vignette_strength, bool hud_alpha_mode) {
     if (!src_srv || !dst_rtv) return false;
 
     // Save D3D11 immediate context state so TT3 and ReShade remain untouched.
@@ -957,11 +978,19 @@ bool OpenXrD3D11::BlitSrvToRtv(ID3D11ShaderResourceView* src_srv, uint32_t src_w
         float texel_y;
         float sharpen;
         float fxaa;
+        float vignette;
+        float hud_alpha;
+        float pad0;
+        float pad1;
     } params{
         src_w > 0 ? (1.0f / static_cast<float>(src_w)) : (1.0f / 2560.0f),
         src_h > 0 ? (1.0f / static_cast<float>(src_h)) : (1.0f / 1440.0f),
         sharpen_strength,
         fxaa_enabled ? 1.0f : 0.0f,
+        vignette_strength,
+        hud_alpha_mode ? 1.0f : 0.0f,
+        0.0f,
+        0.0f,
     };
     context_->UpdateSubresource(blit_cb_, 0, nullptr, &params, 0, 0);
 
@@ -1286,6 +1315,54 @@ bool OpenXrD3D11::EnsureOverlaySwapchain(uint32_t w, uint32_t h) {
     return true;
 }
 
+bool OpenXrD3D11::EnsureHudSwapchain(uint32_t w, uint32_t h) {
+    if (hud_sc_ != XR_NULL_HANDLE && hud_w_ == w && hud_h_ == h) return true;
+    for (auto* rtv : hud_rtvs_) SafeRelease(rtv);
+    hud_rtvs_.clear();
+    if (hud_sc_ != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
+        pfn_destroy_swapchain_(hud_sc_);
+        hud_sc_ = XR_NULL_HANDLE;
+    }
+    hud_images_.clear();
+    hud_w_ = hud_h_ = 0;
+
+    if (!session_ || !pfn_create_swapchain_ || !pfn_enum_sc_images_ || w == 0 || h == 0) return false;
+
+    XrSwapchainCreateInfo scci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    scci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    scci.format = swapchain_format_;
+    scci.sampleCount = 1;
+    scci.width = w;
+    scci.height = h;
+    scci.faceCount = 1;
+    scci.arraySize = 1;
+    scci.mipCount = 1;
+
+    XrResult r = pfn_create_swapchain_(session_, &scci, &hud_sc_);
+    if (XR_FAILED(r)) {
+        Log::Line("[hud] Failed to create HUD quad swapchain %ux%u (res=%d)", w, h, static_cast<int>(r));
+        hud_sc_ = XR_NULL_HANDLE;
+        return false;
+    }
+
+    uint32_t img_count = 0;
+    pfn_enum_sc_images_(hud_sc_, 0, &img_count, nullptr);
+    hud_images_.resize(img_count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+    pfn_enum_sc_images_(hud_sc_, img_count, &img_count,
+                        reinterpret_cast<XrSwapchainImageBaseHeader*>(hud_images_.data()));
+    hud_rtvs_.resize(img_count, nullptr);
+    for (uint32_t i = 0; i < img_count; ++i) {
+        D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
+        rtvd.Format = static_cast<DXGI_FORMAT>(swapchain_format_);
+        rtvd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        device_->CreateRenderTargetView(hud_images_[i].texture, &rtvd, &hud_rtvs_[i]);
+    }
+    hud_w_ = w;
+    hud_h_ = h;
+    Log::Line("[hud] Created OpenXR HUD quad swapchain: %ux%u (%u images)", w, h, img_count);
+    return true;
+}
+
 bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                                        int eye_index,
                                        const EyePoseState& rendered_eye,
@@ -1295,11 +1372,15 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                                        const uint32_t* overlay_rgba,
                                        uint32_t overlay_w,
                                        uint32_t overlay_h,
-                                       const XrPosef* overlay_pose) {
+                                       const XrPosef* overlay_pose,
+                                       float vignette_strength,
+                                       const HudQuadLayerParams* hud_layer,
+                                       const HandsRenderParams* hands_params) {
     EyePoseState dummy{};
     return SubmitFrameInternal(backbuffer, false, eye_index, rendered_eye, dummy,
                                use_cinema_quad, fxaa_enabled, sharpen_strength,
-                               overlay_rgba, overlay_w, overlay_h, overlay_pose);
+                               overlay_rgba, overlay_w, overlay_h, overlay_pose,
+                               vignette_strength, hud_layer, hands_params);
 }
 
 bool OpenXrD3D11::SubmitDualEyesAndEndFrame(ID3D11Texture2D* right_backbuffer,
@@ -1310,16 +1391,21 @@ bool OpenXrD3D11::SubmitDualEyesAndEndFrame(ID3D11Texture2D* right_backbuffer,
                                             const uint32_t* overlay_rgba,
                                             uint32_t overlay_w,
                                             uint32_t overlay_h,
-                                            const XrPosef* overlay_pose) {
+                                            const XrPosef* overlay_pose,
+                                            float vignette_strength,
+                                            const HudQuadLayerParams* hud_layer,
+                                            const HandsRenderParams* hands_params) {
     if (!left_eye_srv_) {
         // Fallback to AFR if left-eye capture texture isn't ready
         return SubmitFrameInternal(right_backbuffer, false, 1, right_pose, right_pose,
                                    false, fxaa_enabled, sharpen_strength,
-                                   overlay_rgba, overlay_w, overlay_h, overlay_pose);
+                                   overlay_rgba, overlay_w, overlay_h, overlay_pose,
+                                   vignette_strength, hud_layer, hands_params);
     }
     return SubmitFrameInternal(right_backbuffer, true, 1, left_pose, right_pose,
                                false, fxaa_enabled, sharpen_strength,
-                               overlay_rgba, overlay_w, overlay_h, overlay_pose);
+                               overlay_rgba, overlay_w, overlay_h, overlay_pose,
+                               vignette_strength, hud_layer, hands_params);
 }
 
 bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
@@ -1333,7 +1419,10 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                                       const uint32_t* overlay_rgba,
                                       uint32_t overlay_w,
                                       uint32_t overlay_h,
-                                      const XrPosef* overlay_pose) {
+                                      const XrPosef* overlay_pose,
+                                      float vignette_strength,
+                                      const HudQuadLayerParams* hud_layer,
+                                      const HandsRenderParams* hands_params) {
     if (!initialized_ || !session_running_ || !backbuffer) return false;
     eye_index = (eye_index == 1) ? 1 : 0;
 
@@ -1389,7 +1478,8 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
         }
     }
 
-    const XrCompositionLayerBaseHeader* layers[2]{};
+    const XrCompositionLayerBaseHeader* layers[3]{};
+    XrCompositionLayerQuad hud_quad_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
     uint32_t layer_count = 0;
 
     XrCompositionLayerProjection proj_layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
@@ -1452,13 +1542,20 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                     wi.timeout = XR_INFINITE_DURATION;
                     if (XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[e].handle, &wi))) {
+                        const EyePoseState& ep_now = ((e == 0) ? left_or_single_pose : right_pose).valid
+                                                   ? ((e == 0) ? left_or_single_pose : right_pose)
+                                                   : latest_views_[e];
                         if (e == 0) {
                             BlitSrvToRtv(left_eye_srv_, left_eye_w_, left_eye_h_,
                                          eyes_[0].rtvs[img_idx], rec_width_, rec_height_,
-                                         fxaa_enabled, sharpen_strength);
+                                         fxaa_enabled, sharpen_strength, vignette_strength, false);
                         } else {
                             BlitTextureToRtv(backbuffer, eyes_[1].rtvs[img_idx], rec_width_, rec_height_,
-                                             fxaa_enabled, sharpen_strength);
+                                             fxaa_enabled, sharpen_strength, vignette_strength);
+                        }
+                        if (hands_params && hands_params->visible) {
+                            hands_renderer_.RenderToEye(eyes_[e].rtvs[img_idx], rec_width_, rec_height_,
+                                                        ep_now.pose, ep_now.fov, *hands_params);
                         }
                     }
                     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
@@ -1500,8 +1597,14 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                     wi.timeout = XR_INFINITE_DURATION;
                     if (XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[e].handle, &wi))) {
+                        const EyePoseState& ep_now = (e == eye_index && left_or_single_pose.valid)
+                                                   ? left_or_single_pose : latest_views_[e];
                         BlitTextureToRtv(backbuffer, eyes_[e].rtvs[img_idx], rec_width_, rec_height_,
-                                         fxaa_enabled, sharpen_strength);
+                                         fxaa_enabled, sharpen_strength, vignette_strength);
+                        if (hands_params && hands_params->visible) {
+                            hands_renderer_.RenderToEye(eyes_[e].rtvs[img_idx], rec_width_, rec_height_,
+                                                        ep_now.pose, ep_now.fov, *hands_params);
+                        }
                     }
                     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                     pfn_release_sc_image_(eyes_[e].handle, &ri);
@@ -1529,6 +1632,38 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                 proj_layer.viewCount = 2;
                 proj_layer.views = proj_views;
                 layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj_layer);
+            }
+        }
+
+        // Optional Separated HUD Quad Layer (Dash / Floating)
+        if (!use_cinema_quad && hud_layer && hud_layer->srv && hud_layer->width > 0 && hud_layer->height > 0
+            && EnsureHudSwapchain(hud_layer->width, hud_layer->height)) {
+            uint32_t img_idx = 0;
+            XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            if (XR_SUCCEEDED(pfn_acquire_sc_image_(hud_sc_, &ai, &img_idx))) {
+                XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+                wi.timeout = XR_INFINITE_DURATION;
+                if (XR_SUCCEEDED(pfn_wait_sc_image_(hud_sc_, &wi)) && img_idx < hud_rtvs_.size() && hud_rtvs_[img_idx]) {
+                    BlitSrvToRtv(hud_layer->srv, hud_layer->width, hud_layer->height,
+                                 hud_rtvs_[img_idx], hud_w_, hud_h_, false, 0.0f, 0.0f, true);
+                }
+                XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                pfn_release_sc_image_(hud_sc_, &ri);
+
+                hud_quad_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                hud_quad_layer.space = local_space_;
+                hud_quad_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                hud_quad_layer.subImage.swapchain = hud_sc_;
+                hud_quad_layer.subImage.imageRect.offset = {0, 0};
+                hud_quad_layer.subImage.imageRect.extent = {
+                    static_cast<int32_t>(hud_w_),
+                    static_cast<int32_t>(hud_h_),
+                };
+                hud_quad_layer.subImage.imageArrayIndex = 0;
+                hud_quad_layer.pose = hud_layer->pose;
+                hud_quad_layer.size.width = hud_layer->size_width_m;
+                hud_quad_layer.size.height = hud_layer->size_height_m;
+                layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hud_quad_layer);
             }
         }
 
@@ -1706,6 +1841,14 @@ void OpenXrD3D11::TearDownXr(bool destroy_instance, bool lost) {
     overlay_sc_ = XR_NULL_HANDLE;
     overlay_images_.clear();
     overlay_w_ = 0;
+    for (auto* rtv : hud_rtvs_) SafeRelease(rtv);
+    hud_rtvs_.clear();
+    if (hud_sc_ != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
+        pfn_destroy_swapchain_(hud_sc_);
+    }
+    hud_sc_ = XR_NULL_HANDLE;
+    hud_images_.clear();
+    hud_w_ = hud_h_ = 0;
     overlay_h_ = 0;
 
     for (int e = 0; e < 2; ++e) {
@@ -1776,6 +1919,7 @@ void OpenXrD3D11::Shutdown() {
     SafeRelease(blit_dss_);
     SafeRelease(blit_bs_);
     SafeRelease(blit_cb_);
+    hands_renderer_.Shutdown();
 
     TearDownXr(true, false);
     next_retry_tick_ = 0;

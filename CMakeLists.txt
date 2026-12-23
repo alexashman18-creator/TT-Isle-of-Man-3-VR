@@ -33,6 +33,9 @@ add_library(TT3VR SHARED
     src/vr/vr_config.cpp
     src/vr/openxr_d3d11.cpp
     src/vr/vr_input.cpp
+    src/vr/vr_foveated.cpp
+    src/vr/vr_hands.cpp
+    src/vr/vr_haptics.cpp
     src/vr/vr_menu.cpp
     src/vr/vr_mod.cpp
 )

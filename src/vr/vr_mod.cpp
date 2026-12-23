@@ -23,6 +23,9 @@
 #include "safe_memory.h"
 #include "vr/openxr_d3d11.h"
 #include "vr/vr_config.h"
+#include "vr/vr_foveated.h"
+#include "vr/vr_hands.h"
+#include "vr/vr_haptics.h"
 #include "vr/vr_input.h"
 #include "vr/vr_math.h"
 #include "vr/vr_menu.h"
@@ -44,6 +47,12 @@ using GetVideoDeviceFn = void*(__fastcall*)();
 using Dx11SetDeviceResetNeededFn = void(__fastcall*)(void*, void*);
 using DeferredRenderLoopRenderFn = void(__fastcall*)(void*, void*);
 using RenderLayerFlushFn = void(__fastcall*)(void*, bool);
+using RenderGBufferFn = void(__fastcall*)(void*, void*, const void*, int, bool);
+using ToneMapperRenderFn = void(__fastcall*)(void*, void*, void*, const void*, std::uint16_t, const void*);
+using HudRendererRenderFn = void(__fastcall*)(void*, void*, void*, void*, void*, const void*, int, bool);
+using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
+using KtuGetPlayerFn = void*(__fastcall*)(void*, int);
+using ActorGetWorldMatrixFn = const float*(__fastcall*)(void*);
 
 DoUpdateFn g_orig_do_update = nullptr;
 InitFromCameraFn g_orig_init_from_camera = nullptr;
@@ -60,6 +69,13 @@ DeferredRenderLoopRenderFn g_orig_drl_render = nullptr;
 RenderLayerFlushFn g_render_layer_flush = nullptr;
 std::uintptr_t g_render_layer_static = 0;
 IDXGISwapChain* g_active_swapchain = nullptr;
+RenderGBufferFn g_orig_render_gbuffer = nullptr;
+ToneMapperRenderFn g_orig_tonemapper_render = nullptr;
+HudRendererRenderFn g_orig_hud_render = nullptr;
+OMSetRenderTargetsFn g_orig_om_set_rt = nullptr;
+KtuGetPlayerFn g_ktu_get_player = nullptr;
+ActorGetWorldMatrixFn g_actor_get_world_matrix = nullptr;
+bool g_om_set_rt_hooked = false;
 
 OffsetTable g_offsets{};
 std::uintptr_t g_node_transforms_static = 0;
@@ -73,6 +89,30 @@ std::wstring g_exe_dir;
 OpenXrD3D11 g_xr;
 VrInput g_input;
 VrMenu g_menu;
+VrFoveated g_foveated;
+VrHapticsSynth g_haptics;
+bool g_foveated_init_attempted = false;
+
+// Feature 2: Offscreen HUD capture target
+ID3D11Texture2D* g_hud_tex = nullptr;
+ID3D11RenderTargetView* g_hud_rtv = nullptr;
+ID3D11ShaderResourceView* g_hud_srv = nullptr;
+uint32_t g_hud_w = 0;
+uint32_t g_hud_h = 0;
+bool g_hud_cleared_this_frame = false;
+bool g_hud_captured_this_frame = false;
+bool g_logged_hud_active = false;
+thread_local ID3D11RenderTargetView* t_redirect_hud_rtv = nullptr;
+thread_local bool t_in_drl_pass = false;
+thread_local int t_current_eye = 0;
+
+// Feature 4 (Comfort: CameraShakeScale) & Feature 5 (Telemetry)
+bool g_has_smooth_cam = false;
+float g_smooth_cam[12]{};
+float g_last_bike_world[12]{};
+bool g_has_bike_world = false;
+LARGE_INTEGER g_qpf{};
+LARGE_INTEGER g_last_present_qpc{};
 std::mutex g_pose_mutex;
 
 std::atomic<bool> g_vr_camera_enabled{false};
@@ -659,6 +699,237 @@ void ApplyEyeToViewContext(std::uintptr_t view_addr,
     g_rebuild_frustum(reinterpret_cast<void*>(view_addr));
 }
 
+void FlushPlayAllRenderLayer() {
+    std::uintptr_t rl = 0;
+    if (g_render_layer_static && SafeRead(g_render_layer_static, rl) && rl != 0 && g_render_layer_flush) {
+        g_render_layer_flush(reinterpret_cast<void*>(rl), false);
+    }
+}
+
+bool EnsureHudCaptureTarget(uint32_t w, uint32_t h) {
+    if (w < 64 || h < 64) return false;
+    if (g_hud_rtv && g_hud_srv && g_hud_w == w && g_hud_h == h) return true;
+    if (g_hud_srv) { g_hud_srv->Release(); g_hud_srv = nullptr; }
+    if (g_hud_rtv) { g_hud_rtv->Release(); g_hud_rtv = nullptr; }
+    if (g_hud_tex) { g_hud_tex->Release(); g_hud_tex = nullptr; }
+    g_hud_w = g_hud_h = 0;
+
+    ID3D11Device* dev = g_xr.Device();
+    if (!dev) return false;
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &g_hud_tex)) || !g_hud_tex) return false;
+    if (FAILED(dev->CreateRenderTargetView(g_hud_tex, nullptr, &g_hud_rtv)) || !g_hud_rtv) {
+        g_hud_tex->Release(); g_hud_tex = nullptr;
+        return false;
+    }
+    if (FAILED(dev->CreateShaderResourceView(g_hud_tex, nullptr, &g_hud_srv)) || !g_hud_srv) {
+        g_hud_rtv->Release(); g_hud_rtv = nullptr;
+        g_hud_tex->Release(); g_hud_tex = nullptr;
+        return false;
+    }
+    g_hud_w = w;
+    g_hud_h = h;
+    Log::Line("[hud] Created offscreen HUD capture target: %ux%u RGBA8", w, h);
+    return true;
+}
+
+void STDMETHODCALLTYPE OMSetRenderTargetsDetour(ID3D11DeviceContext* ctx,
+                                                UINT num_views,
+                                                ID3D11RenderTargetView* const* rtvs,
+                                                ID3D11DepthStencilView* dsv) {
+    if (t_redirect_hud_rtv && num_views >= 1 && rtvs && rtvs[0]) {
+        ID3D11RenderTargetView* redir[1] = {t_redirect_hud_rtv};
+        g_orig_om_set_rt(ctx, 1, redir, nullptr);
+        return;
+    }
+    g_orig_om_set_rt(ctx, num_views, rtvs, dsv);
+}
+
+void EnsureOMSetRenderTargetsHook(ID3D11DeviceContext* ctx) {
+    if (g_om_set_rt_hooked || !ctx) return;
+    void** vtable = *reinterpret_cast<void***>(ctx);
+    void* target = vtable[33];  // ID3D11DeviceContext::OMSetRenderTargets
+    if (MH_CreateHook(target, reinterpret_cast<void*>(&OMSetRenderTargetsDetour),
+                      reinterpret_cast<void**>(&g_orig_om_set_rt)) == MH_OK
+        && MH_EnableHook(target) == MH_OK) {
+        g_om_set_rt_hooked = true;
+        Log::Line("[hud] SUCCESS: hooked ID3D11DeviceContext::OMSetRenderTargets at %p", target);
+    } else {
+        Log::Line("[hud] WARNING: failed to hook OMSetRenderTargets — HUD will fall back to game mode");
+    }
+}
+
+void __fastcall RenderGBufferDetour(void* self, void* rl, const void* rci, int vis_mode, bool b) {
+    if (t_in_drl_pass && g_vr_camera_enabled.load() && g_cfg.foveated_mode > 0 && g_foveated.IsAvailable()) {
+        FlushPlayAllRenderLayer();
+        const int eye = (t_current_eye == 1) ? 1 : 0;
+        const XrFovf& fov = g_dual_views[eye].valid ? g_dual_views[eye].fov : g_rendered_pose.fov;
+        const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
+        const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
+        g_foveated.BeginScenePass(g_xr.Context(), eye, bw, bh, fov,
+                                  g_cfg.foveated_mode, g_cfg.foveated_inner_radius);
+    }
+    g_orig_render_gbuffer(self, rl, rci, vis_mode, b);
+}
+
+void __fastcall ToneMapperRenderDetour(void* self, void* src, void* dst, const void* rc, std::uint16_t cam_idx, const void* desc) {
+    if (g_foveated.IsActive()) {
+        FlushPlayAllRenderLayer();
+        g_foveated.EndScenePass(g_xr.Context());
+    }
+    g_orig_tonemapper_render(self, src, dst, rc, cam_idx, desc);
+}
+
+void __fastcall HudRendererRenderDetour(void* self, void* rt, void* list, void* loop,
+                                        void* ctx, const void* cam_desc, int flags, bool b) {
+    const bool want_sep = g_vr_camera_enabled.load()
+                       && g_cfg.hud_mode != 2
+                       && ((flags & 0x20) != 0)
+                       && !b
+                       && g_om_set_rt_hooked
+                       && g_xr.Context() != nullptr;
+
+    if (!want_sep) {
+        g_orig_hud_render(self, rt, list, loop, ctx, cam_desc, flags, b);
+        return;
+    }
+
+    // In dual-eye stereo, skip 2D HUD on Eye 1 (already captured cleanly on Eye 0)
+    if (t_in_drl_pass && t_current_eye == 1) {
+        return;
+    }
+
+    const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
+    const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
+    if (!EnsureHudCaptureTarget(bw, bh)) {
+        g_orig_hud_render(self, rt, list, loop, ctx, cam_desc, flags, b);
+        return;
+    }
+
+    FlushPlayAllRenderLayer();
+    if (!g_hud_cleared_this_frame) {
+        const float clear_col[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        g_xr.Context()->ClearRenderTargetView(g_hud_rtv, clear_col);
+        g_hud_cleared_this_frame = true;
+    }
+
+    t_redirect_hud_rtv = g_hud_rtv;
+    g_orig_hud_render(self, rt, list, loop, ctx, cam_desc, flags, b);
+    FlushPlayAllRenderLayer();
+    t_redirect_hud_rtv = nullptr;
+    g_hud_captured_this_frame = true;
+
+    if (!g_logged_hud_active) {
+        g_logged_hud_active = true;
+        Log::Line("[hud] Separated 2D HUD capture ACTIVE (%ux%u, mode=%s)",
+                  g_hud_w, g_hud_h, g_cfg.hud_mode == 0 ? "dash" : "floating");
+    }
+}
+
+void ApplyComfortToCamera(float clean[12]) {
+    // 1. CameraShakeScale (low-pass filter high-frequency shake/bob, blending filtered->raw by scale)
+    const float shake_scale = std::clamp(g_cfg.camera_shake_scale, 0.0f, 1.0f);
+    if (shake_scale < 0.999f) {
+        if (!g_has_smooth_cam) {
+            std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
+            g_has_smooth_cam = true;
+        } else {
+            const float dx = clean[3] - g_smooth_cam[3];
+            const float dy = clean[7] - g_smooth_cam[7];
+            const float dz = clean[11] - g_smooth_cam[11];
+            if (dx * dx + dy * dy + dz * dz > 36.0f) {
+                std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
+            } else {
+                // Smooth factor: tighter tracking at higher scale, heavier damping toward 0
+                const float alpha_pos = 0.25f + 0.65f * shake_scale;
+                const float alpha_rot = 0.14f + 0.60f * shake_scale;
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 3; ++c) {
+                        g_smooth_cam[r * 4 + c] += (clean[r * 4 + c] - g_smooth_cam[r * 4 + c]) * alpha_rot;
+                    }
+                    g_smooth_cam[r * 4 + 3] += (clean[r * 4 + 3] - g_smooth_cam[r * 4 + 3]) * alpha_pos;
+                }
+                for (int i = 0; i < 12; ++i) {
+                    clean[i] = g_smooth_cam[i] + (clean[i] - g_smooth_cam[i]) * shake_scale;
+                }
+                // Re-orthonormalize basis columns (col0=right, col1=up, col2=back)
+                Vec3 c2{clean[2], clean[6], clean[10]};
+                const float l2 = std::sqrt(c2.x * c2.x + c2.y * c2.y + c2.z * c2.z);
+                if (l2 > 1e-5f) { c2.x /= l2; c2.y /= l2; c2.z /= l2; }
+                Vec3 c1{clean[1], clean[5], clean[9]};
+                // c0 = normalize(cross(c1, c2))
+                Vec3 c0{c1.y * c2.z - c1.z * c2.y, c1.z * c2.x - c1.x * c2.z, c1.x * c2.y - c1.y * c2.x};
+                const float l0 = std::sqrt(c0.x * c0.x + c0.y * c0.y + c0.z * c0.z);
+                if (l0 > 1e-5f) { c0.x /= l0; c0.y /= l0; c0.z /= l0; }
+                // c1 = cross(c2, c0)
+                c1 = {c2.y * c0.z - c2.z * c0.y, c2.z * c0.x - c2.x * c0.z, c2.x * c0.y - c2.y * c0.x};
+                clean[0] = c0.x; clean[4] = c0.y; clean[8]  = c0.z;
+                clean[1] = c1.x; clean[5] = c1.y; clean[9]  = c1.z;
+                clean[2] = c2.x; clean[6] = c2.y; clean[10] = c2.z;
+            }
+        }
+    } else {
+        g_has_smooth_cam = false;
+    }
+
+    // 2. HorizonLock (counter camera roll around forward axis relative to world +Y up)
+    const float hlock = std::clamp(g_cfg.horizon_lock, 0.0f, 1.0f);
+    if (hlock > 0.001f) {
+        const Vec3 right{clean[0], clean[4], clean[8]};
+        const Vec3 up{clean[1], clean[5], clean[9]};
+        // Roll angle: positive when right axis dips below horizontal (bike leaning right)
+        const float roll = std::atan2(-right.y, up.y);
+        // Counter-rotate (right, up) around forward axis by roll * hlock
+        // Rotate (right, up) around forward (-col2) by counter:
+        // right' = right * cos - up * sin; up' = right * sin + up * cos
+        // Wait: when bike leans right (right.y < 0, roll > 0), counter < 0, we want right'.y -> 0 (push right up, +up).
+        // Let's use right' = right * cos(roll*hlock) + up * sin(roll*hlock)
+        //           up'    = -right * sin(roll*hlock) + up * cos(roll*hlock)
+        // Check: right'.y = right.y * cos(r) + up.y * sin(r) = (-sin r)(cos r) + (cos r)(sin r) = 0! Exact!
+        const float ang = roll * hlock;
+        const float c_ang = std::cos(ang);
+        const float s_ang = std::sin(ang);
+        const Vec3 nr{right.x * c_ang + up.x * s_ang, right.y * c_ang + up.y * s_ang, right.z * c_ang + up.z * s_ang};
+        const Vec3 nu{-right.x * s_ang + up.x * c_ang, -right.y * s_ang + up.y * c_ang, -right.z * s_ang + up.z * c_ang};
+        clean[0] = nr.x; clean[4] = nr.y; clean[8]  = nr.z;
+        clean[1] = nu.x; clean[5] = nu.y; clean[9]  = nu.z;
+    }
+}
+
+void UpdateBikeTelemetryWorld(const float fallback_cam[12]) {
+    // Prefer player bike Actor::GetWorldMatrix() via KTUGameEngine::GetPlayer(0); fallback to camera transform.
+    bool got_actor = false;
+    std::uintptr_t ge = 0;
+    if (g_ktu_get_player && g_actor_get_world_matrix && g_game_engine_static
+        && SafeRead(g_game_engine_static, ge) && ge != 0) {
+        void* player_actor = g_ktu_get_player(reinterpret_cast<void*>(ge), 0);
+        if (player_actor) {
+            const float* mat = g_actor_get_world_matrix(player_actor);
+            if (mat) {
+                float tmp[12]{};
+                if (SafeRead(reinterpret_cast<std::uintptr_t>(mat), tmp)) {
+                    std::memcpy(g_last_bike_world, tmp, sizeof(tmp));
+                    got_actor = true;
+                }
+            }
+        }
+    }
+    if (!got_actor) {
+        std::memcpy(g_last_bike_world, fallback_cam, sizeof(g_last_bike_world));
+    }
+    g_has_bike_world = true;
+}
+
 void __fastcall InitFromCameraDetour(void* view, const void* camera, const void* viewport, const void* offset) {
     g_orig_init_from_camera(view, camera, viewport, offset);
 
@@ -686,6 +957,8 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
 
     float clean[12]{};
     if (!ReadCameraWorldTransform(cam_addr, clean)) return;
+    UpdateBikeTelemetryWorld(clean);
+    ApplyComfortToCamera(clean);
 
     const std::uintptr_t transform = view_addr + g_offsets.view_transform;
     float orig_proj[16]{};
@@ -744,15 +1017,25 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
 }
 
 void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_desc) {
+    g_hud_cleared_this_frame = false;
+    g_hud_captured_this_frame = false;
+
     const bool do_dual = (g_cfg.stereo_mode == 1)
                       && g_vr_camera_enabled.load()
                       && g_xr.IsSessionRunning()
                       && g_dual_ready
-                      && (reinterpret_cast<std::uintptr_t>(render_desc) == g_dual_view_ptr)
+                      && (g_dual_view_ptr != 0)
                       && (g_active_swapchain != nullptr);
 
     if (!do_dual) {
+        t_in_drl_pass = true;
+        t_current_eye = g_rendered_eye;
         g_orig_drl_render(render_loop, render_desc);
+        if (g_foveated.IsActive()) {
+            FlushPlayAllRenderLayer();
+            g_foveated.EndScenePass(g_xr.Context());
+        }
+        t_in_drl_pass = false;
         return;
     }
 
@@ -763,12 +1046,12 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     QueryPerformanceCounter(&t0);
 
     // Pass 0: Render Left Eye (ViewContext[0] already set to Eye 0 in InitFromCameraDetour)
+    t_in_drl_pass = true;
+    t_current_eye = 0;
     g_orig_drl_render(render_loop, render_desc);
-
-    // Flush any deferred draw passes in PlayAll's RenderLayer so backbuffer has Left Eye
-    std::uintptr_t rl = 0;
-    if (g_render_layer_static && SafeRead(g_render_layer_static, rl) && rl != 0 && g_render_layer_flush) {
-        g_render_layer_flush(reinterpret_cast<void*>(rl), false);
+    FlushPlayAllRenderLayer();
+    if (g_foveated.IsActive()) {
+        g_foveated.EndScenePass(g_xr.Context());
     }
 
     QueryPerformanceCounter(&t1);
@@ -787,7 +1070,12 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
 
         QueryPerformanceCounter(&t2);
         // Pass 1: Render Right Eye into backbuffer
+        t_current_eye = 1;
         g_orig_drl_render(render_loop, render_desc);
+        if (g_foveated.IsActive()) {
+            FlushPlayAllRenderLayer();
+            g_foveated.EndScenePass(g_xr.Context());
+        }
         QueryPerformanceCounter(&t3);
 
         const double to_ms = 1000.0 / static_cast<double>(qpf.QuadPart);
@@ -800,6 +1088,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
             Log::Line("[vr] Same-frame dual-eye stereo ACTIVE (both eyes rendered per game frame via DeferredRenderLoop::Render)");
         }
     }
+    t_in_drl_pass = false;
 }
 
 int __fastcall HelmetPlacementDetour(void* rider) {
@@ -877,6 +1166,8 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
     }
     t_in_present = true;
 
+    g_active_swapchain = pSwapChain;
+
     if (!g_game_hwnd) {
         DXGI_SWAP_CHAIN_DESC scd{};
         if (SUCCEEDED(pSwapChain->GetDesc(&scd)) && scd.OutputWindow) {
@@ -892,6 +1183,11 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             dev->GetImmediateContext(&ctx);
             if (ctx) {
                 g_xr.Initialize(g_exe_dir, dev, ctx);
+                if (!g_foveated_init_attempted) {
+                    g_foveated_init_attempted = true;
+                    g_foveated.Initialize(dev);
+                }
+                EnsureOMSetRenderTargetsHook(ctx);
                 ctx->Release();
             }
             dev->Release();
@@ -983,15 +1279,88 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             }
             g_input.UpdateFrame(ctrl, hmd_q, hmd_p, g_ref_inv_yaw, g_menu.IsOpen());
 
-            float h_left = 0.0f, h_right = 0.0f;
-            g_input.GetHapticAmplitudes(h_left, h_right);
-            g_xr.SetHapticRumble(h_left, h_right);
-
             const bool use_cinema = !g_vr_camera_enabled.load() || !rendered_3d;
             if (use_cinema != g_was_cinema_mode) {
                 g_was_cinema_mode = use_cinema;
+                g_has_smooth_cam = false;
+                if (use_cinema) g_haptics.Reset();
                 Log::Line("[vr] Display layer -> %s",
                           use_cinema ? "Cinema Quad (16:9 menu/2D)" : "Stereo 3D Projection");
+            }
+
+            // Frame delta time for telemetry haptics & comfort vignette
+            if (g_qpf.QuadPart == 0) QueryPerformanceFrequency(&g_qpf);
+            LARGE_INTEGER now_qpc{};
+            QueryPerformanceCounter(&now_qpc);
+            float dt_sec = 0.0111f;
+            if (g_last_present_qpc.QuadPart != 0 && g_qpf.QuadPart > 0) {
+                dt_sec = static_cast<float>(now_qpc.QuadPart - g_last_present_qpc.QuadPart)
+                       / static_cast<float>(g_qpf.QuadPart);
+            }
+            g_last_present_qpc = now_qpc;
+
+            float x_left = 0.0f, x_right = 0.0f;
+            g_input.GetHapticAmplitudes(x_left, x_right);
+            float h_left = x_left, h_right = x_right;
+            g_haptics.Update(dt_sec, !use_cinema, g_last_bike_world, g_has_bike_world,
+                             g_input.LastThrottle(), g_input.LastBrake(),
+                             x_left, x_right, g_cfg, h_left, h_right);
+            g_xr.SetHapticRumble(h_left, h_right);
+
+            // Feature 4: Dynamic speed/turn comfort vignette
+            float vignette_now = 0.0f;
+            if (!use_cinema && g_cfg.vignette_strength > 0.001f) {
+                const float spd_f = std::clamp((g_haptics.SpeedKmh() - 35.0f) / 180.0f, 0.0f, 1.0f);
+                const float turn_f = g_haptics.TurnIntensity();
+                vignette_now = g_cfg.vignette_strength * std::clamp(0.18f + 0.55f * spd_f + 0.45f * turn_f, 0.0f, 1.0f);
+            }
+
+            // Feature 2: Separated HUD Quad Layer pose (dash or floating in LOCAL space)
+            HudQuadLayerParams hud_params{};
+            const HudQuadLayerParams* hud_ptr = nullptr;
+            if (!use_cinema && g_cfg.hud_mode != 2 && g_hud_captured_this_frame && g_hud_srv && g_hud_w > 0 && g_hud_h > 0) {
+                const Quat ref_yaw = QuatConj(g_ref_inv_yaw);
+                const float dist = (g_cfg.hud_mode == 1) ? std::max(g_cfg.hud_distance, 1.00f) : g_cfg.hud_distance;
+                const Vec3 off = QuatRotate(ref_yaw, {0.0f, g_cfg.hud_height, -dist});
+                hud_params.srv = g_hud_srv;
+                hud_params.width = g_hud_w;
+                hud_params.height = g_hud_h;
+                hud_params.pose.position = {g_ref_pos.x + off.x, g_ref_pos.y + off.y, g_ref_pos.z + off.z};
+                if (g_cfg.hud_mode == 0) {
+                    // Dash mode: tilt +18 deg upward toward rider eyes
+                    const float tilt = 0.5f * (18.0f * 0.0174532925f);
+                    const Quat q_tilt{std::sin(tilt), 0.0f, 0.0f, std::cos(tilt)};
+                    const Quat q_hud = QuatNormalize(QuatMul(ref_yaw, q_tilt));
+                    hud_params.pose.orientation = {q_hud.x, q_hud.y, q_hud.z, q_hud.w};
+                } else {
+                    hud_params.pose.orientation = {ref_yaw.x, ref_yaw.y, ref_yaw.z, ref_yaw.w};
+                }
+                hud_params.size_width_m = g_cfg.hud_size;
+                hud_params.size_height_m = g_cfg.hud_size * (static_cast<float>(g_hud_h) / static_cast<float>(g_hud_w));
+                hud_ptr = &hud_params;
+            }
+
+            // Feature 3: 3D Gloved Hands parameters
+            HandsRenderParams hands_params{};
+            if (!use_cinema && g_cfg.hands_visible) {
+                hands_params.visible = true;
+                hands_params.snap_to_bars = g_cfg.hands_snap_to_bars;
+                hands_params.handlebar_mode = g_cfg.handlebar_mode_enabled;
+                hands_params.bar_roll_rad = g_input.LastBarRollRad();
+                hands_params.throttle = g_input.LastThrottle();
+                hands_params.left_valid = ctrl.left_pose_valid;
+                hands_params.left_pose = ctrl.left_grip_pose;
+                hands_params.right_valid = ctrl.right_pose_valid;
+                hands_params.right_pose = ctrl.right_grip_pose;
+                if (g_input.GetCalibratedBarPose(hands_params.bar_center, hands_params.bar_yaw_q)) {
+                    hands_params.has_bar_center = true;
+                } else if (g_has_reference) {
+                    const Quat ref_yaw = QuatConj(g_ref_inv_yaw);
+                    const Vec3 def_off = QuatRotate(ref_yaw, {0.0f, -0.32f, -0.38f});
+                    hands_params.bar_center = {g_ref_pos.x + def_off.x, g_ref_pos.y + def_off.y, g_ref_pos.z + def_off.z};
+                    hands_params.bar_yaw_q = {ref_yaw.x, ref_yaw.y, ref_yaw.z, ref_yaw.w};
+                    hands_params.has_bar_center = true;
+                }
             }
 
             const uint32_t* overlay_rgba = nullptr;
@@ -1041,12 +1410,14 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     g_dual_left_captured = false;
                     g_xr.SubmitDualEyesAndEndFrame(bb, p0, p1,
                                                    g_cfg.fxaa_enabled, g_cfg.sharpen_strength,
-                                                   overlay_rgba, overlay_w, overlay_h, overlay_pose);
+                                                   overlay_rgba, overlay_w, overlay_h, overlay_pose,
+                                                   vignette_now, hud_ptr, &hands_params);
                 } else {
                     g_dual_left_captured = false;
                     g_xr.SubmitEyeAndEndFrame(bb, eye, pose, use_cinema,
                                               g_cfg.fxaa_enabled, g_cfg.sharpen_strength,
-                                              overlay_rgba, overlay_w, overlay_h, overlay_pose);
+                                              overlay_rgba, overlay_w, overlay_h, overlay_pose,
+                                              vignette_now, hud_ptr, &hands_params);
                 }
                 bb->Release();
             }
@@ -1121,7 +1492,7 @@ bool HookDxgiSwapChainPresent() {
 DWORD WINAPI InitThread(LPVOID) {
     g_exe_dir = GetExeDir();
     Log::Open(g_exe_dir + L"\\TT3VR.log");
-    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.3: Auto-VR, Touch Controllers, Haptics, VR Menu) ===");
+    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.4: Dual-Stereo, NVAPI VRS, Dash HUD, 3D Hands, Comfort, Telemetry Haptics) ===");
 
     g_cfg = LoadOrCreateVrConfig(g_exe_dir + L"\\TT3VR.ini");
     // When AutoSwitchVrMode=1, start in 2D Cinema Quad (VR camera OFF) until riding gameplay loads!
@@ -1140,6 +1511,13 @@ DWORD WINAPI InitThread(LPVOID) {
               g_cfg.controller_override_real_pad ? 1 : 0, g_cfg.haptics_intensity,
               g_cfg.lean_to_turn_enabled ? 1 : 0, g_cfg.handlebar_mode_enabled ? 1 : 0,
               g_cfg.handlebar_twist_throttle ? 1 : 0);
+    Log::Line("[config] Foveated=%d(r=%.2f) HudMode=%d(d=%.2f,s=%.2f,h=%.2f) Hands=%d(snap=%d) Comfort=(hlock=%.2f,vig=%.2f,shake=%.2f) Haptics=(eng=%.2f,kerb=%.2f,slip=%.2f,land=%.2f)",
+              g_cfg.foveated_mode, g_cfg.foveated_inner_radius,
+              g_cfg.hud_mode, g_cfg.hud_distance, g_cfg.hud_size, g_cfg.hud_height,
+              g_cfg.hands_visible ? 1 : 0, g_cfg.hands_snap_to_bars ? 1 : 0,
+              g_cfg.horizon_lock, g_cfg.vignette_strength, g_cfg.camera_shake_scale,
+              g_cfg.haptics_engine_strength, g_cfg.haptics_kerb_strength,
+              g_cfg.haptics_slip_strength, g_cfg.haptics_landing_strength);
 
     if (!g_cfg.enabled) {
         Log::Line("[vr] Disabled in TT3VR.ini; staying dormant");
@@ -1167,6 +1545,8 @@ DWORD WINAPI InitThread(LPVOID) {
     g_set_device_reset_needed = reinterpret_cast<Dx11SetDeviceResetNeededFn>(base + g_offsets.dx11_set_device_reset_needed_rva);
     g_render_layer_static = base + g_offsets.render_layer_ptr_rva;
     g_render_layer_flush = reinterpret_cast<RenderLayerFlushFn>(base + g_offsets.render_layer_flush_rva);
+    g_ktu_get_player = reinterpret_cast<KtuGetPlayerFn>(base + g_offsets.ktu_get_player_rva);
+    g_actor_get_world_matrix = reinterpret_cast<ActorGetWorldMatrixFn>(base + g_offsets.actor_get_world_matrix_rva);
 
     if (MH_Initialize() != MH_OK) {
         Log::Line("[hook] ERROR: MH_Initialize failed");
@@ -1194,6 +1574,18 @@ DWORD WINAPI InitThread(LPVOID) {
     if (!hook(g_offsets.deferred_render_loop_render_rva, reinterpret_cast<void*>(&DeferredRenderLoopRenderDetour),
               reinterpret_cast<void**>(&g_orig_drl_render), "DeferredRenderLoop::Render")) {
         Log::Line("[hook] WARNING: DeferredRenderLoop::Render hook failed; dual-eye stereo will fall back to AFR");
+    }
+    if (!hook(g_offsets.deferred_render_gbuffer_rva, reinterpret_cast<void*>(&RenderGBufferDetour),
+              reinterpret_cast<void**>(&g_orig_render_gbuffer), "DeferredRenderer::RenderGBuffer")) {
+        Log::Line("[foveated] WARNING: RenderGBuffer hook failed; VRS will stay inactive");
+    }
+    if (!hook(g_offsets.tonemapper_render_rva, reinterpret_cast<void*>(&ToneMapperRenderDetour),
+              reinterpret_cast<void**>(&g_orig_tonemapper_render), "ToneMapper::Render")) {
+        Log::Line("[foveated] WARNING: ToneMapper::Render hook failed; VRS will unbind at pass end");
+    }
+    if (!hook(g_offsets.hud_renderer_render_rva, reinterpret_cast<void*>(&HudRendererRenderDetour),
+              reinterpret_cast<void**>(&g_orig_hud_render), "HudRenderer::Render")) {
+        Log::Line("[hud] WARNING: HudRenderer::Render hook failed; HUD will remain in-eye (game mode)");
     }
     if (g_cfg.force_vr_resolution) {
         hook(g_offsets.dx11_device_reset_window_rva, reinterpret_cast<void*>(&Dx11DeviceResetWindowDetour),

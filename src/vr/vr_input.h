@@ -38,6 +38,9 @@ public:
     // Debug/telemetry values
     float LastSteerX() const;
     float LastThrottle() const;
+    float LastBrake() const;
+    float LastBarRollRad() const;
+    bool GetCalibratedBarPose(XrVector3f& out_center, XrQuaternionf& out_yaw_q) const;
 
 private:
     static uint16_t ParseButtonMask(const std::string& name);

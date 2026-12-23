@@ -72,6 +72,13 @@ struct OffsetTable {
     std::uint32_t deferred_render_loop_render_rva;
     std::uint32_t render_layer_ptr_rva;
     std::uint32_t render_layer_flush_rva;
+
+    // Scene pass & HUD separation hooks (VRS foveated rendering + offscreen HUD quad layer + telemetry)
+    std::uint32_t deferred_render_gbuffer_rva;
+    std::uint32_t tonemapper_render_rva;
+    std::uint32_t hud_renderer_render_rva;
+    std::uint32_t ktu_get_player_rva;
+    std::uint32_t actor_get_world_matrix_rva;
 };
 
 struct BuildProfile {
@@ -123,6 +130,11 @@ inline constexpr BuildProfile kSteamProfile_20241212 = {
         /* deferred_render_loop_render_rva  */ 0x00B8EF00u,
         /* render_layer_ptr_rva             */ 0x01C4A108u,
         /* render_layer_flush_rva           */ 0x00C25A90u,
+        /* deferred_render_gbuffer_rva      */ 0x00B8A300u,
+        /* tonemapper_render_rva            */ 0x00C64D60u,
+        /* hud_renderer_render_rva          */ 0x00BD4F70u,
+        /* ktu_get_player_rva               */ 0x007453C0u,
+        /* actor_get_world_matrix_rva       */ 0x00666480u,
     },
 };
 

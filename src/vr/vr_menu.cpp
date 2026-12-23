@@ -95,12 +95,30 @@ enum MenuItemId {
     ITEM_RECENTER = 0,
     ITEM_STEREO_MODE,
     ITEM_AUTO_SWITCH,
+    ITEM_FOVEATED,
+    ITEM_FOVEATED_RADIUS,
+    ITEM_RENDER_SCALE,
+    ITEM_SHARPEN,
+    ITEM_FXAA,
     ITEM_IPD_SCALE,
     ITEM_FOV_MUL,
     ITEM_SEAT_FWD,
     ITEM_SEAT_UP,
     ITEM_WORLD_SCALE,
+    ITEM_HUD_MODE,
+    ITEM_HUD_DIST,
+    ITEM_HUD_SIZE,
+    ITEM_HUD_HEIGHT,
+    ITEM_HANDS_VISIBLE,
+    ITEM_HANDS_SNAP,
+    ITEM_HORIZON_LOCK,
+    ITEM_VIGNETTE,
+    ITEM_CAM_SHAKE,
     ITEM_HAPTICS,
+    ITEM_HAPTICS_ENGINE,
+    ITEM_HAPTICS_KERB,
+    ITEM_HAPTICS_SLIP,
+    ITEM_HAPTICS_LANDING,
     ITEM_LEAN_TURN,
     ITEM_LEAN_SENS,
     ITEM_HANDLEBAR,
@@ -109,12 +127,11 @@ enum MenuItemId {
     ITEM_BAR_SMOOTH,
     ITEM_BAR_TWIST,
     ITEM_OVERRIDE_PAD,
-    ITEM_FXAA,
-    ITEM_SHARPEN,
-    ITEM_RENDER_SCALE,
     ITEM_SAVE,
     ITEM_COUNT
 };
+
+constexpr int kVisibleRows = 18;
 
 }  // namespace
 
@@ -210,6 +227,8 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
 
     if (step_y) {
         selected_ = (selected_ + dir_y + ITEM_COUNT) % ITEM_COUNT;
+        if (selected_ < scroll_top_) scroll_top_ = selected_;
+        if (selected_ >= scroll_top_ + kVisibleRows) scroll_top_ = selected_ - kVisibleRows + 1;
         dirty_ = true;
     }
 
@@ -257,12 +276,55 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
             }
             break;
         case ITEM_AUTO_SWITCH: toggle_b(cfg.auto_switch_vr); break;
+        case ITEM_FOVEATED:
+            if (step_x || press_a) {
+                const int d = step_x ? dir_x : 1;
+                cfg.foveated_mode = (cfg.foveated_mode + d + 4) % 4;
+                act.config_changed = true;
+                changed_since_open_ = true;
+                dirty_ = true;
+            }
+            break;
+        case ITEM_FOVEATED_RADIUS:
+            if (step_x) {
+                if (cfg.foveated_inner_radius < 0.01f && dir_x > 0) cfg.foveated_inner_radius = 0.25f;
+                else if (cfg.foveated_inner_radius <= 0.16f && dir_x < 0) cfg.foveated_inner_radius = 0.0f;
+                else cfg.foveated_inner_radius = std::clamp(cfg.foveated_inner_radius + dir_x * 0.04f, 0.0f, 0.70f);
+                act.config_changed = true;
+                changed_since_open_ = true;
+                dirty_ = true;
+            }
+            break;
+        case ITEM_RENDER_SCALE: adjust_f(cfg.render_scale, 0.05f, 0.50f, 1.25f); break;
+        case ITEM_SHARPEN: adjust_f(cfg.sharpen_strength, 0.05f, 0.00f, 1.00f); break;
+        case ITEM_FXAA: toggle_b(cfg.fxaa_enabled); break;
         case ITEM_IPD_SCALE: adjust_f(cfg.ipd_scale, 0.05f, 0.50f, 2.00f); break;
         case ITEM_FOV_MUL: adjust_f(cfg.fov_multiplier, 0.02f, 0.70f, 1.30f); break;
         case ITEM_SEAT_FWD: adjust_f(cfg.seat_offset_forward, 0.02f, -0.50f, 0.50f); break;
         case ITEM_SEAT_UP: adjust_f(cfg.seat_offset_up, 0.02f, -0.30f, 0.30f); break;
         case ITEM_WORLD_SCALE: adjust_f(cfg.world_scale, 0.05f, 0.50f, 1.50f); break;
+        case ITEM_HUD_MODE:
+            if (step_x || press_a) {
+                const int d = step_x ? dir_x : 1;
+                cfg.hud_mode = (cfg.hud_mode + d + 3) % 3;
+                act.config_changed = true;
+                changed_since_open_ = true;
+                dirty_ = true;
+            }
+            break;
+        case ITEM_HUD_DIST: adjust_f(cfg.hud_distance, 0.05f, 0.35f, 3.00f); break;
+        case ITEM_HUD_SIZE: adjust_f(cfg.hud_size, 0.05f, 0.30f, 2.50f); break;
+        case ITEM_HUD_HEIGHT: adjust_f(cfg.hud_height, 0.03f, -0.80f, 0.80f); break;
+        case ITEM_HANDS_VISIBLE: toggle_b(cfg.hands_visible); break;
+        case ITEM_HANDS_SNAP: toggle_b(cfg.hands_snap_to_bars); break;
+        case ITEM_HORIZON_LOCK: adjust_f(cfg.horizon_lock, 0.10f, 0.00f, 1.00f); break;
+        case ITEM_VIGNETTE: adjust_f(cfg.vignette_strength, 0.10f, 0.00f, 1.00f); break;
+        case ITEM_CAM_SHAKE: adjust_f(cfg.camera_shake_scale, 0.05f, 0.00f, 1.00f); break;
         case ITEM_HAPTICS: adjust_f(cfg.haptics_intensity, 0.10f, 0.00f, 1.00f); break;
+        case ITEM_HAPTICS_ENGINE: adjust_f(cfg.haptics_engine_strength, 0.10f, 0.00f, 1.00f); break;
+        case ITEM_HAPTICS_KERB: adjust_f(cfg.haptics_kerb_strength, 0.10f, 0.00f, 1.00f); break;
+        case ITEM_HAPTICS_SLIP: adjust_f(cfg.haptics_slip_strength, 0.10f, 0.00f, 1.00f); break;
+        case ITEM_HAPTICS_LANDING: adjust_f(cfg.haptics_landing_strength, 0.10f, 0.00f, 1.00f); break;
         case ITEM_LEAN_TURN: toggle_b(cfg.lean_to_turn_enabled); break;
         case ITEM_LEAN_SENS: adjust_f(cfg.lean_sensitivity, 0.10f, 0.40f, 2.50f); break;
         case ITEM_HANDLEBAR: toggle_b(cfg.handlebar_mode_enabled); break;
@@ -271,9 +333,6 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
         case ITEM_BAR_SMOOTH: adjust_f(cfg.handlebar_smoothing, 0.02f, 0.00f, 0.50f); break;
         case ITEM_BAR_TWIST: toggle_b(cfg.handlebar_twist_throttle); break;
         case ITEM_OVERRIDE_PAD: toggle_b(cfg.controller_override_real_pad); break;
-        case ITEM_FXAA: toggle_b(cfg.fxaa_enabled); break;
-        case ITEM_SHARPEN: adjust_f(cfg.sharpen_strength, 0.05f, 0.00f, 1.00f); break;
-        case ITEM_RENDER_SCALE: adjust_f(cfg.render_scale, 0.05f, 0.50f, 1.25f); break;
         case ITEM_SAVE:
             if (press_a) {
                 act.save_requested = true;
@@ -348,42 +407,62 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
         "RECENTER & CALIBRATE",
         "STEREO MODE",
         "AUTO VR SWITCH",
-        "STEREO DEPTH (IPD SCALE)",
+        "FOVEATED VRS (NVAPI)",
+        "FOVEATED INNER RADIUS",
+        "RENDER SCALE (RES)",
+        "CAS SHARPENING",
+        "MOD FXAA",
+        "STEREO DEPTH (IPD)",
         "FOV MULTIPLIER",
         "SEAT FORWARD/BACK (M)",
         "SEAT UP/DOWN (M)",
         "WORLD SCALE",
-        "CONTROLLER RUMBLE",
+        "HUD MODE",
+        "HUD DISTANCE (M)",
+        "HUD SIZE (M)",
+        "HUD HEIGHT (M)",
+        "VISIBLE GLOVED HANDS",
+        "SNAP HANDS TO BARS",
+        "HORIZON LOCK",
+        "SPEED/TURN VIGNETTE",
+        "CAMERA SHAKE SCALE",
+        "MASTER RUMBLE",
+        "RUMBLE: ENGINE REVS",
+        "RUMBLE: KERB / BUMPS",
+        "RUMBLE: WHEEL SLIP",
+        "RUMBLE: JUMP LANDING",
         "LEAN-TO-TURN STEERING",
         "LEAN SENSITIVITY",
         "HANDLEBAR STEERING",
         "HANDLEBAR RANGE (DEG)",
         "HANDLEBAR CURVE (EXPO)",
         "HANDLEBAR SMOOTHING",
-        "HANDLEBAR TWIST THROTTLE",
+        "HANDLEBAR TWIST THR",
         "OVERRIDE REAL GAMEPAD",
-        "MOD FXAA",
-        "CAS SHARPENING",
-        "RENDER SCALE (RESOLUTION)",
         "SAVE TO TT3VR.INI",
     };
 
     char valbuf[64]{};
-    const int start_y = 60;
-    const int row_h = 25;
+    const int start_y = 62;
+    const int row_h = 29;
 
-    for (int i = 0; i < ITEM_COUNT; ++i) {
-        const int ry = start_y + i * row_h;
+    const int max_top = std::max(0, ITEM_COUNT - kVisibleRows);
+    scroll_top_ = std::clamp(scroll_top_, 0, max_top);
+    const int vis_end = std::min<int>(ITEM_COUNT, scroll_top_ + kVisibleRows);
+
+    for (int i = scroll_top_; i < vis_end; ++i) {
+        const int row_idx = i - scroll_top_;
+        const int ry = start_y + row_idx * row_h;
         const bool sel = (i == selected_);
         if (sel) {
-            DrawRect(14, ry - 2, kWidth - 28, row_h - 2, RGBA(40, 92, 158, 230));
+            DrawRect(14, ry - 2, kWidth - 40, row_h - 2, RGBA(40, 92, 158, 230));
             DrawRect(14, ry - 2, 6, row_h - 2, RGBA(100, 220, 255, 255));
         } else if ((i & 1) == 1) {
-            DrawRect(14, ry - 2, kWidth - 28, row_h - 2, RGBA(20, 26, 38, 180));
+            DrawRect(14, ry - 2, kWidth - 40, row_h - 2, RGBA(20, 26, 38, 180));
         }
 
         const uint32_t txt_col = sel ? RGBA(255, 255, 255) : RGBA(210, 220, 235);
-        DrawText(30, ry + 5, labels[i], 2, txt_col);
+        DrawText(28, ry + 6, labels[i], 2, txt_col);
 
         valbuf[0] = '\0';
         uint32_t val_col = RGBA(130, 210, 255);
@@ -393,12 +472,32 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 val_col = RGBA(105, 240, 174);
                 break;
             case ITEM_STEREO_MODE:
-                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.stereo_mode == 1 ? "DUAL (SAME-FRAME)" : "AFR (ALT-FRAME)");
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.stereo_mode == 1 ? "DUAL" : "AFR");
                 val_col = cfg.stereo_mode == 1 ? RGBA(105, 240, 174) : RGBA(255, 213, 79);
                 break;
             case ITEM_AUTO_SWITCH:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.auto_switch_vr ? "ON" : "OFF");
                 val_col = cfg.auto_switch_vr ? RGBA(105, 240, 174) : RGBA(255, 138, 128);
+                break;
+            case ITEM_FOVEATED: {
+                static const char* kFovLbl[4] = {"OFF", "LOW", "MEDIUM", "HIGH"};
+                std::snprintf(valbuf, sizeof(valbuf), "< %s >", kFovLbl[std::clamp(cfg.foveated_mode, 0, 3)]);
+                val_col = cfg.foveated_mode > 0 ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            }
+            case ITEM_FOVEATED_RADIUS:
+                if (cfg.foveated_inner_radius < 0.01f) std::snprintf(valbuf, sizeof(valbuf), "< AUTO >");
+                else std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.foveated_inner_radius);
+                break;
+            case ITEM_RENDER_SCALE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f X >", cfg.render_scale);
+                break;
+            case ITEM_SHARPEN:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.sharpen_strength);
+                break;
+            case ITEM_FXAA:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.fxaa_enabled ? "ON" : "OFF");
+                val_col = cfg.fxaa_enabled ? RGBA(255, 213, 79) : RGBA(105, 240, 174);
                 break;
             case ITEM_IPD_SCALE:
                 std::snprintf(valbuf, sizeof(valbuf), "< %.2f X >", cfg.ipd_scale);
@@ -415,8 +514,52 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_WORLD_SCALE:
                 std::snprintf(valbuf, sizeof(valbuf), "< %.2f X >", cfg.world_scale);
                 break;
+            case ITEM_HUD_MODE: {
+                static const char* kHudLbl[3] = {"DASH", "FLOATING", "GAME"};
+                std::snprintf(valbuf, sizeof(valbuf), "< %s >", kHudLbl[std::clamp(cfg.hud_mode, 0, 2)]);
+                val_col = cfg.hud_mode < 2 ? RGBA(105, 240, 174) : RGBA(255, 213, 79);
+                break;
+            }
+            case ITEM_HUD_DIST:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f M >", cfg.hud_distance);
+                break;
+            case ITEM_HUD_SIZE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f M >", cfg.hud_size);
+                break;
+            case ITEM_HUD_HEIGHT:
+                std::snprintf(valbuf, sizeof(valbuf), "< %+.2f M >", cfg.hud_height);
+                break;
+            case ITEM_HANDS_VISIBLE:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.hands_visible ? "ON" : "OFF");
+                val_col = cfg.hands_visible ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            case ITEM_HANDS_SNAP:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.hands_snap_to_bars ? "ON" : "OFF");
+                val_col = cfg.hands_snap_to_bars ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            case ITEM_HORIZON_LOCK:
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.horizon_lock * 100.0f)));
+                break;
+            case ITEM_VIGNETTE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.vignette_strength * 100.0f)));
+                break;
+            case ITEM_CAM_SHAKE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.camera_shake_scale * 100.0f)));
+                break;
             case ITEM_HAPTICS:
                 std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.haptics_intensity * 100.0f)));
+                break;
+            case ITEM_HAPTICS_ENGINE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.haptics_engine_strength * 100.0f)));
+                break;
+            case ITEM_HAPTICS_KERB:
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.haptics_kerb_strength * 100.0f)));
+                break;
+            case ITEM_HAPTICS_SLIP:
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.haptics_slip_strength * 100.0f)));
+                break;
+            case ITEM_HAPTICS_LANDING:
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.haptics_landing_strength * 100.0f)));
                 break;
             case ITEM_LEAN_TURN:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.lean_to_turn_enabled ? "ON" : "OFF");
@@ -446,23 +589,24 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.controller_override_real_pad ? "ON" : "OFF");
                 val_col = cfg.controller_override_real_pad ? RGBA(255, 213, 79) : RGBA(180, 190, 205);
                 break;
-            case ITEM_FXAA:
-                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.fxaa_enabled ? "ON" : "OFF");
-                val_col = cfg.fxaa_enabled ? RGBA(255, 213, 79) : RGBA(105, 240, 174);
-                break;
-            case ITEM_SHARPEN:
-                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.sharpen_strength);
-                break;
-            case ITEM_RENDER_SCALE:
-                std::snprintf(valbuf, sizeof(valbuf), "< %.2f X >", cfg.render_scale);
-                break;
             case ITEM_SAVE:
                 std::snprintf(valbuf, sizeof(valbuf), "[ PRESS A ]");
                 val_col = RGBA(105, 240, 174);
                 break;
             default: break;
         }
-        DrawText(500, ry + 5, valbuf, 2, val_col);
+        DrawText(490, ry + 6, valbuf, 2, val_col);
+    }
+
+    // Crisp vertical scrollbar on right edge
+    if (ITEM_COUNT > kVisibleRows) {
+        const int sb_x = kWidth - 18;
+        const int sb_y = start_y;
+        const int sb_h = kVisibleRows * row_h - 4;
+        DrawRect(sb_x, sb_y, 8, sb_h, RGBA(32, 42, 62, 220));
+        const int thumb_h = std::max(28, (sb_h * kVisibleRows) / ITEM_COUNT);
+        const int thumb_y = sb_y + ((sb_h - thumb_h) * scroll_top_) / std::max(1, max_top);
+        DrawRect(sb_x, thumb_y, 8, thumb_h, RGBA(100, 200, 255, 255));
     }
 
     // Footer bar

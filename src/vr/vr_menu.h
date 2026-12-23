@@ -46,6 +46,7 @@ private:
     bool open_ = false;
     bool dirty_ = true;
     int selected_ = 0;
+    int scroll_top_ = 0;
     bool changed_since_open_ = false;
 
     XrPosef overlay_pose_{};

@@ -72,6 +72,11 @@ std::atomic<ULONGLONG> g_rumble_tick{0};
 
 std::atomic<float> g_last_steer_x{0.0f};
 std::atomic<float> g_last_throttle{0.0f};
+std::atomic<float> g_last_brake{0.0f};
+std::atomic<float> g_last_bar_roll_rad{0.0f};
+bool g_has_bar_center = false;
+XrVector3f g_bar_center{};
+XrQuaternionf g_bar_yaw_q{0.0f, 0.0f, 0.0f, 1.0f};
 
 float ApplyDeadzone(float v, float dz) {
     const float av = std::fabs(v);
@@ -307,6 +312,14 @@ void VrInput::CalibrateNeutral(const Quat& hmd_rel_q,
         g_bar_ref_roll_deg = ComputeHandlebarRollDeg(ctrl.left_grip_pose, ctrl.right_grip_pose, ref_inv_yaw);
         g_bar_ref_twist_deg = ComputeRightHandPitchDeg(ctrl.right_grip_pose, ref_inv_yaw);
         g_bar_calibrated = true;
+        g_bar_center = {
+            0.5f * (ctrl.left_grip_pose.position.x + ctrl.right_grip_pose.position.x),
+            0.5f * (ctrl.left_grip_pose.position.y + ctrl.right_grip_pose.position.y),
+            0.5f * (ctrl.left_grip_pose.position.z + ctrl.right_grip_pose.position.z),
+        };
+        const Quat yaw_q = QuatConj(ref_inv_yaw);
+        g_bar_yaw_q = {yaw_q.x, yaw_q.y, yaw_q.z, yaw_q.w};
+        g_has_bar_center = true;
     } else {
         g_bar_ref_roll_deg = 0.0f;
         g_bar_ref_twist_deg = 0.0f;
@@ -374,6 +387,7 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
             g_bar_calibrated = true;
         }
         const float roll_deg = cur_roll - g_bar_ref_roll_deg;
+        g_last_bar_roll_rad.store(roll_deg * 0.0174532925f);
         const float dz = g_in_cfg.handlebar_deadzone_deg;
         float raw_bar = 0.0f;
         if (std::fabs(roll_deg) > dz) {
@@ -436,6 +450,7 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
 
     g_last_steer_x.store(lx);
     g_last_throttle.store(rt);
+    g_last_brake.store(lt);
 }
 
 void VrInput::GetHapticAmplitudes(float& out_left, float& out_right) const {
@@ -462,5 +477,14 @@ void VrInput::GetHapticAmplitudes(float& out_left, float& out_right) const {
 
 float VrInput::LastSteerX() const { return g_last_steer_x.load(); }
 float VrInput::LastThrottle() const { return g_last_throttle.load(); }
+float VrInput::LastBrake() const { return g_last_brake.load(); }
+float VrInput::LastBarRollRad() const { return g_last_bar_roll_rad.load(); }
+bool VrInput::GetCalibratedBarPose(XrVector3f& out_center, XrQuaternionf& out_yaw_q) const {
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    if (!g_has_bar_center) return false;
+    out_center = g_bar_center;
+    out_yaw_q = g_bar_yaw_q;
+    return true;
+}
 
 }  // namespace tt3_vr
