@@ -1389,7 +1389,7 @@ void OpenXrD3D11::StopForShutdown(const char* why, bool teardown_on_render_threa
     // End the OpenXR session and destroy swapchains/session cleanly BEFORE PlayAll destroys its
     // D3D11 device, so Virtual Desktop's runtime doesn't crash releasing dead D3D11 resources.
     // Intentionally skip xrDestroyInstance() at process exit to avoid runtime detach races.
-    if (ctx_) ctx_->Flush();
+    if (context_) context_->Flush();
     if (was_running && session_ != XR_NULL_HANDLE && pfn_end_session_) {
         pfn_end_session_(session_);
     }
@@ -1406,7 +1406,7 @@ void OpenXrD3D11::StopForShutdown(const char* why, bool teardown_on_render_threa
     hands_renderer_.Shutdown();
     hands_init_attempted_ = false;
     TearDownXr(/*destroy_instance=*/false, /*lost=*/false);
-    if (ctx_) ctx_->Flush();
+    if (context_) context_->Flush();
     Log::Line("[openxr] Clean exit teardown complete (swapchains & session destroyed; instance kept for process exit)");
 }
 
@@ -1827,7 +1827,7 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
         } else {
             // AFR fallback: one eye updated per game frame
             static int s_afr_diag_count = 0;
-            if (s_afr_diag_count < 3 && backbuffer && dev_ && ctx_) {
+            if (s_afr_diag_count < 3 && backbuffer && device_ && context_) {
                 D3D11_TEXTURE2D_DESC bbd{};
                 backbuffer->GetDesc(&bbd);
                 uint8_t px[4] = {0, 0, 0, 0};
@@ -1843,13 +1843,13 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                     sd.Usage = D3D11_USAGE_STAGING;
                     sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                     ID3D11Texture2D* stg = nullptr;
-                    if (SUCCEEDED(dev_->CreateTexture2D(&sd, nullptr, &stg)) && stg) {
+                    if (SUCCEEDED(device_->CreateTexture2D(&sd, nullptr, &stg)) && stg) {
                         D3D11_BOX box{bbd.Width / 2, bbd.Height / 2, 0, bbd.Width / 2 + 1, bbd.Height / 2 + 1, 1};
-                        ctx_->CopySubresourceRegion(stg, 0, 0, 0, 0, backbuffer, 0, &box);
+                        context_->CopySubresourceRegion(stg, 0, 0, 0, 0, backbuffer, 0, &box);
                         D3D11_MAPPED_SUBRESOURCE mapped{};
-                        if (SUCCEEDED(ctx_->Map(stg, 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
+                        if (SUCCEEDED(context_->Map(stg, 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
                             std::memcpy(px, mapped.pData, 4);
-                            ctx_->Unmap(stg, 0);
+                            context_->Unmap(stg, 0);
                             read_ok = true;
                         }
                         stg->Release();
