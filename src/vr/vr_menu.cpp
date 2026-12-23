@@ -119,6 +119,8 @@ enum MenuItemId {
     ITEM_GRAB_STEER_SENS,
     ITEM_GRAB_STEER_RANGE,
     ITEM_GRAB_TWIST,
+    ITEM_TWIST_BRAKE,
+    ITEM_TWIST_BRAKE_STRENGTH,
     ITEM_GRAB_REAR_BRAKE,
     ITEM_GRAB_READY,
     ITEM_GRAB_READY_STRENGTH,
@@ -349,6 +351,8 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
         case ITEM_GRAB_STEER_SENS: adjust_f(cfg.grab_steer_sensitivity, 0.10f, 0.25f, 3.00f); break;
         case ITEM_GRAB_STEER_RANGE: adjust_f(cfg.grab_steer_range_deg, 2.5f, 10.0f, 90.0f); break;
         case ITEM_GRAB_TWIST: toggle_b(cfg.grab_twist_throttle); break;
+        case ITEM_TWIST_BRAKE: toggle_b(cfg.twist_brake); break;
+        case ITEM_TWIST_BRAKE_STRENGTH: adjust_f(cfg.twist_brake_strength, 0.10f, 0.00f, 1.00f); break;
         case ITEM_GRAB_REAR_BRAKE:
             if (step_x || press_a) {
                 static const char* kRb[] = {"X", "Y", "A", "B", "L3", "R3", "NONE"};
@@ -478,6 +482,8 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
         "GRAB STEER SENSITIVITY",
         "GRAB STEER RANGE (DEG)",
         "GRAB TWIST THROTTLE",
+        "TWIST FORWARD = BRAKE",
+        "TWIST BRAKE STRENGTH",
         "REAR BRAKE WHEN GRAB ON",
         "GRAB-READY HAPTIC",
         "GRAB-READY STRENGTH",
@@ -624,6 +630,13 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_GRAB_TWIST:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.grab_twist_throttle ? "ON" : "OFF");
                 val_col = cfg.grab_twist_throttle ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            case ITEM_TWIST_BRAKE:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.twist_brake ? "ON" : "OFF");
+                val_col = cfg.twist_brake ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                break;
+            case ITEM_TWIST_BRAKE_STRENGTH:
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(std::lround(cfg.twist_brake_strength * 100.0f)));
                 break;
             case ITEM_GRAB_REAR_BRAKE:
                 std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.grab_rear_brake.c_str());

@@ -95,6 +95,8 @@ bool g_head_pose_valid = false;
 constexpr float kGripSpanHalf = 0.27f;     // 54 cm sportbike clip-on grip span (matches hands renderer)
 constexpr ULONGLONG kGripDebounceMs = 150;
 float g_arm_calib_scale = 1.0f;
+float g_twist_brake_filtered = 0.0f;       // smoothed twist-forward front brake (0..1)
+ULONGLONG g_twist_brake_tick = 0;
 
 float ApplyDeadzone(float v, float dz) {
     const float av = std::fabs(v);
@@ -191,6 +193,7 @@ float ComputeGrabBarAngleDeg(const XrPosef& l, const XrPosef& r, const Quat& inv
 
 void ReleaseAllGrabs() {
     g_grab.held[0] = g_grab.held[1] = false;
+    g_twist_brake_filtered = 0.0f;
     g_grab.steer_active = false;
     g_grab.bar_angle_rad = 0.0f;
     g_grab_filtered = 0.0f;
@@ -448,6 +451,8 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     const bool grab_enabled = g_in_cfg.grab_bars && riding && !suppress_game_input && ctrl.active;
     g_grab.enabled = grab_enabled;
     float grab_twist_thr = 0.0f;
+    float twist_brake_target = 0.0f;
+    bool twist_brake_active = false;
     if (!grab_enabled) {
         ReleaseAllGrabs();
         g_ready_armed[0] = g_ready_armed[1] = true;
@@ -559,12 +564,26 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
             g_grab.steer_active = true;
 
             if (g_in_cfg.grab_twist_throttle) {
+                // Same neutral as twist throttle: the right-wrist pitch captured at Recenter & Calibrate
+                // (0 if never calibrated). Positive twist = rolling back (throttle), negative = rolling forward.
                 const float twist_deg = ComputeRightHandPitchDeg(ctrl.right_grip_pose, inv_yaw)
                                       - (g_bar_calibrated ? g_bar_ref_twist_deg : 0.0f);
                 constexpr float kTwistDz = 5.0f;
                 if (twist_deg > kTwistDz) {
                     const float denom = std::max(10.0f, g_in_cfg.handlebar_twist_range_deg - kTwistDz);
                     grab_twist_thr = std::clamp((twist_deg - kTwistDz) / denom, 0.0f, 1.0f);
+                }
+                // Twist-forward braking: forward past neutral by more than the dead zone applies front brake.
+                // Only while twist throttle is on and both hands hold the bar (same gate as twist throttle).
+                if (g_in_cfg.twist_brake) {
+                    twist_brake_active = true;
+                    const float fwd_deg = -twist_deg;
+                    const float bdz = std::max(0.0f, g_in_cfg.twist_brake_deadzone_deg);
+                    if (fwd_deg > bdz) {
+                        const float norm = std::clamp((fwd_deg - bdz) / std::max(5.0f, g_in_cfg.twist_brake_range_deg), 0.0f, 1.0f);
+                        const float curve = std::clamp(g_in_cfg.twist_brake_curve, 0.5f, 3.0f);
+                        twist_brake_target = std::pow(norm, curve) * std::clamp(g_in_cfg.twist_brake_strength, 0.0f, 1.0f);
+                    }
                 }
             }
         } else {
@@ -587,6 +606,27 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
         }
     }
     if (grab_twist_thr > 0.0f) rt = std::max(rt, grab_twist_thr);
+
+    // Light smoothing of the twist brake; resets to zero as soon as twist throttle / grab stops being active.
+    {
+        const ULONGLONG now_tb = GetTickCount64();
+        float dt = (g_twist_brake_tick == 0 || now_tb < g_twist_brake_tick) ? 0.011f
+                   : static_cast<float>(now_tb - g_twist_brake_tick) * 0.001f;
+        g_twist_brake_tick = now_tb;
+        dt = std::clamp(dt, 0.001f, 0.1f);
+        if (!twist_brake_active || grab_twist_thr > 0.0f) {
+            g_twist_brake_filtered = 0.0f;  // never brake from the twist while the twist is giving throttle
+        } else {
+            constexpr float kTau = 0.05f;  // seconds
+            const float a = 1.0f - std::exp(-dt / kTau);
+            g_twist_brake_filtered += (twist_brake_target - g_twist_brake_filtered) * a;
+            if (g_twist_brake_filtered < 0.002f) g_twist_brake_filtered = 0.0f;
+        }
+    }
+    if (g_twist_brake_filtered > 0.0f && grab_twist_thr <= 0.0f) {
+        // Front brake = left trigger. max() with the player's left trigger, never added.
+        lt = std::max(lt, std::clamp(g_twist_brake_filtered, 0.0f, 1.0f));
+    }
 
     // Optional immersive steering: Lean-to-Turn
     float immersive_steer = 0.0f;

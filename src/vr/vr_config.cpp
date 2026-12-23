@@ -323,6 +323,16 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"Arms", L"GrabReadyHaptic", L"1", p);
     c.grab_ready_strength = std::clamp(ReadFloat(L"Arms", L"GrabReadyStrength", 0.25f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Arms", L"GrabReadyStrength", L"0.25", p);
+    c.twist_brake = ReadIntHexOrDec(L"Arms", L"TwistBrake", 1, p) != 0;
+    AppendIfMissing(L"Arms", L"TwistBrake", L"1", p);
+    c.twist_brake_deadzone_deg = std::clamp(ReadFloat(L"Arms", L"TwistBrakeDeadzoneDeg", 6.0f, p), 0.0f, 30.0f);
+    AppendIfMissing(L"Arms", L"TwistBrakeDeadzoneDeg", L"6.0", p);
+    c.twist_brake_range_deg = std::clamp(ReadFloat(L"Arms", L"TwistBrakeRangeDeg", 25.0f, p), 5.0f, 60.0f);
+    AppendIfMissing(L"Arms", L"TwistBrakeRangeDeg", L"25.0", p);
+    c.twist_brake_strength = std::clamp(ReadFloat(L"Arms", L"TwistBrakeStrength", 1.0f, p), 0.0f, 1.0f);
+    AppendIfMissing(L"Arms", L"TwistBrakeStrength", L"1.00", p);
+    c.twist_brake_curve = std::clamp(ReadFloat(L"Arms", L"TwistBrakeCurve", 1.0f, p), 0.5f, 3.0f);
+    AppendIfMissing(L"Arms", L"TwistBrakeCurve", L"1.00", p);
 
     // [Comfort]
     c.horizon_lock = std::clamp(ReadFloat(L"Comfort", L"HorizonLock", 0.0f, p), 0.0f, 1.0f);
@@ -405,6 +415,11 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WritePrivateProfileStringW(L"Arms", L"GrabGripMode", c.grab_grip_mode == 0 ? L"hold" : L"toggle", p);
     WriteInt(L"Arms", L"GrabReadyHaptic", c.grab_ready_haptic ? 1 : 0, p);
     WriteFloat(L"Arms", L"GrabReadyStrength", c.grab_ready_strength, p);
+    WriteInt(L"Arms", L"TwistBrake", c.twist_brake ? 1 : 0, p);
+    WriteFloat(L"Arms", L"TwistBrakeDeadzoneDeg", c.twist_brake_deadzone_deg, p);
+    WriteFloat(L"Arms", L"TwistBrakeRangeDeg", c.twist_brake_range_deg, p);
+    WriteFloat(L"Arms", L"TwistBrakeStrength", c.twist_brake_strength, p);
+    WriteFloat(L"Arms", L"TwistBrakeCurve", c.twist_brake_curve, p);
 
     WriteFloat(L"Comfort", L"HorizonLock", c.horizon_lock, p);
     WriteFloat(L"Comfort", L"VignetteStrength", c.vignette_strength, p);

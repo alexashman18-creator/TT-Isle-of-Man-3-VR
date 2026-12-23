@@ -11,6 +11,7 @@ All notable changes to TT3 VR are listed here.
 - `GrabGripMode=hold|toggle` (default `toggle`): hold = squeeze grabs and releasing lets go; toggle = one squeeze grabs, the next releases. Debounced, with a haptic tick on grab and release.
 - Grab-ready haptic: one soft pulse when a free hand enters a grip's grab radius, once per entry with hysteresis (`GrabReadyHaptic=1`, `GrabReadyStrength=0.25`).
 - While grab is on, the grips are used for grabbing and the rear brake moves to `GrabRearBrake` (default X).
+- Twist-forward braking (`TwistBrake=1`): while `GrabTwistThrottle=1` and both hands hold the bars, rolling the right wrist forward past the closed-throttle neutral (6° dead zone, full brake after a further 25°, lightly smoothed) applies the front brake through the left trigger, combined with the trigger using max(). Shares the twist throttle's calibrated neutral, and the twist never outputs throttle and brake together. `TwistBrakeStrength=1.00`, `TwistBrakeCurve=1.00`. VR menu entries **TWIST FORWARD = BRAKE** and **TWIST BRAKE STRENGTH** sit next to Grab Twist Throttle.
 - Arm fit settings: `ShoulderWidth`, `ShoulderDrop`, `ShoulderBack`, `ArmLengthScale` (also auto-scaled from the hand span at Recenter & Calibrate), `GrabRadius`, `GrabSteerSensitivity`, `GrabSteerRangeDeg`. All in the VR menu.
 
 ## [0.4.0] - 2026-12-23

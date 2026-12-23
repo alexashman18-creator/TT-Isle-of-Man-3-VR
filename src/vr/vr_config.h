@@ -104,6 +104,11 @@ struct VrConfig {
     int grab_grip_mode = 1;              // 0 = hold (squeeze grabs, release lets go), 1 = toggle (squeeze grabs, next squeeze releases)
     bool grab_ready_haptic = true;       // Soft pulse when a free hand enters its grip's grab radius
     float grab_ready_strength = 0.25f;   // Strength of the grab-ready pulse (0..1)
+    bool twist_brake = true;             // TwistBrake: rolling the right wrist forward past closed throttle brakes (front brake)
+    float twist_brake_deadzone_deg = 6.0f;  // Forward twist past neutral before braking starts
+    float twist_brake_range_deg = 25.0f;    // Further forward twist over which brake rises from 0 to full
+    float twist_brake_strength = 1.0f;      // Max front-brake output from twist (0..1)
+    float twist_brake_curve = 1.0f;         // 1.0 = linear, >1.0 = softer initial bite
 
     // [Comfort] Motion comfort options
     float horizon_lock = 0.0f;           // 0.0 = bike lean, 1.0 = fully level horizon

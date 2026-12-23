@@ -1557,6 +1557,9 @@ DWORD WINAPI InitThread(LPVOID) {
               g_cfg.grab_steer_range_deg, g_cfg.grab_twist_throttle ? 1 : 0, g_cfg.grab_rear_brake.c_str(),
               g_cfg.grab_ready_haptic ? 1 : 0, g_cfg.grab_ready_strength, g_cfg.shoulder_width, g_cfg.shoulder_drop,
               g_cfg.shoulder_back, g_cfg.arm_length_scale);
+    Log::Line("[arms] TwistBrake=%d Deadzone=%.1f deg Range=%.1f deg Strength=%.2f Curve=%.2f (only while GrabTwistThrottle=%d and both hands hold the bar; front brake via left trigger, max with trigger)",
+              g_cfg.twist_brake ? 1 : 0, g_cfg.twist_brake_deadzone_deg, g_cfg.twist_brake_range_deg,
+              g_cfg.twist_brake_strength, g_cfg.twist_brake_curve, g_cfg.grab_twist_throttle ? 1 : 0);
 
     if (!g_cfg.enabled) {
         Log::Line("[vr] Disabled in TT3VR.ini; staying dormant");

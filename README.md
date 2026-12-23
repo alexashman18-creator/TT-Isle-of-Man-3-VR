@@ -97,6 +97,7 @@ Turn on **GRAB BARS WITH GRIP** in the VR menu (or `GrabBars=1` under `[Arms]` i
 - With both hands on the bars, turn the bars with your hands to steer. The left stick no longer steers while both hands hold. With fewer than two hands on the bars, steering is back to the left stick.
 - While grab is on, both grips are used for grabbing, so the **rear brake moves to X** by default (`GrabRearBrake`, can be Y, A, B, L3, R3 or NONE). Front brake stays on the left trigger and throttle on the right trigger.
 - `ArmMode=snap` puts the hands back on the bars automatically, as before.
+- **Twist forward to brake**: with `GrabTwistThrottle=1` and both hands on the bars, rolling the right wrist forward past the closed-throttle point applies the front brake (same as the left trigger). A small dead zone past neutral (`TwistBrakeDeadzoneDeg`, 6°) avoids accidental braking, then the brake rises to full over `TwistBrakeRangeDeg` (25°) with light smoothing. It is combined with the left trigger using the stronger of the two, and the twist can never give throttle and brake at the same time. It uses the same neutral wrist angle as twist throttle, captured at Recenter & Calibrate. Toggle it with **TWIST FORWARD = BRAKE** in the VR menu (`TwistBrake=1`); `TwistBrakeStrength` caps the output and `TwistBrakeCurve` (>1 = softer initial bite) shapes it.
 
 | `[Arms]` key | Default | Meaning |
 | --- | --- | --- |
@@ -108,6 +109,11 @@ Turn on **GRAB BARS WITH GRIP** in the VR menu (or `GrabBars=1` under `[Arms]` i
 | `GrabSteerSensitivity` | 1.00 | Hand steering strength |
 | `GrabSteerRangeDeg` | 30.0 | Bar turn for full lock |
 | `GrabTwistThrottle` | 0 | Right wrist twist adds throttle while holding |
+| `TwistBrake` | 1 | Roll right wrist forward past closed throttle to brake (needs GrabTwistThrottle and both hands holding) |
+| `TwistBrakeDeadzoneDeg` | 6.0 | Forward twist past neutral before braking starts |
+| `TwistBrakeRangeDeg` | 25.0 | Further forward twist from 0 to full brake |
+| `TwistBrakeStrength` | 1.00 | Maximum twist brake output (0..1) |
+| `TwistBrakeCurve` | 1.00 | 1.0 = linear, >1.0 = softer initial bite |
 | `GrabRearBrake` | X | Rear brake button while grab is on |
 | `GrabReadyHaptic` | 1 | Soft pulse near a grip |
 | `GrabReadyStrength` | 0.25 | Strength of that pulse |
