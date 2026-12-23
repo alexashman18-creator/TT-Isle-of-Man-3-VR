@@ -1,0 +1,5 @@
+_cmake_mingw/
+build/
+dist/
+out/
+*.log

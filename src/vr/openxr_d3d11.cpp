@@ -1,0 +1,654 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Alex Ashman and TT3 VR contributors
+
+#include "vr/openxr_d3d11.h"
+
+#include <cstring>
+#include "logging.h"
+
+namespace tt3_vr {
+
+namespace {
+
+using D3DCompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const void*, void*,
+                                      LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+
+constexpr const char* kBlitVsHlsl = R"(
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+VSOut main(uint id : SV_VertexID) {
+    VSOut o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.uv = uv;
+    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    return o;
+}
+)";
+
+constexpr const char* kBlitPsHlsl = R"(
+Texture2D srcTex : register(t0);
+SamplerState srcSamp : register(s0);
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    return srcTex.Sample(srcSamp, uv);
+}
+)";
+
+DXGI_FORMAT TypelessToSrvFormat(DXGI_FORMAT fmt) {
+    switch (fmt) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    default: return fmt;
+    }
+}
+
+template <typename T>
+void SafeRelease(T*& ptr) {
+    if (ptr) {
+        ptr->Release();
+        ptr = nullptr;
+    }
+}
+
+}  // namespace
+
+OpenXrD3D11::~OpenXrD3D11() {
+    Shutdown();
+}
+
+bool OpenXrD3D11::LoadLoaderAndProcs(const std::wstring& exe_dir) {
+    const std::wstring local_path = exe_dir + L"\\openxr_loader.dll";
+    loader_mod_ = LoadLibraryW(local_path.c_str());
+    if (!loader_mod_) {
+        loader_mod_ = LoadLibraryW(L"openxr_loader.dll");
+    }
+    if (!loader_mod_) {
+        Log::Line("[openxr] ERROR: could not load openxr_loader.dll (tried game folder and PATH)");
+        return false;
+    }
+    pfn_get_proc_ = reinterpret_cast<PFN_xrGetInstanceProcAddr>(
+        GetProcAddress(loader_mod_, "xrGetInstanceProcAddr"));
+    if (!pfn_get_proc_) {
+        Log::Line("[openxr] ERROR: xrGetInstanceProcAddr missing from openxr_loader.dll");
+        return false;
+    }
+    XrResult r = pfn_get_proc_(XR_NULL_HANDLE, "xrCreateInstance",
+                               reinterpret_cast<PFN_xrVoidFunction*>(&pfn_create_instance_));
+    if (XR_FAILED(r) || !pfn_create_instance_) {
+        Log::Line("[openxr] ERROR: could not resolve xrCreateInstance (res=%d)", static_cast<int>(r));
+        return false;
+    }
+    return true;
+}
+
+bool OpenXrD3D11::CreateBlitPipeline() {
+    HMODULE compiler = LoadLibraryW(L"d3dcompiler_47.dll");
+    if (!compiler) {
+        Log::Line("[dx11] ERROR: d3dcompiler_47.dll not found");
+        return false;
+    }
+    auto compile_fn = reinterpret_cast<D3DCompileFn>(GetProcAddress(compiler, "D3DCompile"));
+    if (!compile_fn) {
+        Log::Line("[dx11] ERROR: D3DCompile not found in d3dcompiler_47.dll");
+        return false;
+    }
+
+    ID3DBlob* vs_blob = nullptr;
+    ID3DBlob* ps_blob = nullptr;
+    ID3DBlob* err_blob = nullptr;
+
+    HRESULT hr = compile_fn(kBlitVsHlsl, std::strlen(kBlitVsHlsl), "blit_vs", nullptr, nullptr,
+                            "main", "vs_5_0", 0, 0, &vs_blob, &err_blob);
+    if (FAILED(hr) || !vs_blob) {
+        Log::Line("[dx11] ERROR: VS compile failed hr=0x%08X %s", static_cast<unsigned>(hr),
+                  err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "");
+        SafeRelease(err_blob);
+        return false;
+    }
+    SafeRelease(err_blob);
+
+    hr = compile_fn(kBlitPsHlsl, std::strlen(kBlitPsHlsl), "blit_ps", nullptr, nullptr,
+                    "main", "ps_5_0", 0, 0, &ps_blob, &err_blob);
+    if (FAILED(hr) || !ps_blob) {
+        Log::Line("[dx11] ERROR: PS compile failed hr=0x%08X %s", static_cast<unsigned>(hr),
+                  err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "");
+        SafeRelease(vs_blob);
+        SafeRelease(err_blob);
+        return false;
+    }
+    SafeRelease(err_blob);
+
+    hr = device_->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &blit_vs_);
+    if (SUCCEEDED(hr)) {
+        hr = device_->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &blit_ps_);
+    }
+    SafeRelease(vs_blob);
+    SafeRelease(ps_blob);
+    if (FAILED(hr)) {
+        Log::Line("[dx11] ERROR: CreateVertexShader/CreatePixelShader failed hr=0x%08X", static_cast<unsigned>(hr));
+        return false;
+    }
+
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    device_->CreateSamplerState(&sd, &blit_sampler_);
+
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    device_->CreateRasterizerState(&rd, &blit_rs_);
+
+    D3D11_DEPTH_STENCIL_DESC dsd{};
+    dsd.DepthEnable = FALSE;
+    dsd.StencilEnable = FALSE;
+    device_->CreateDepthStencilState(&dsd, &blit_dss_);
+
+    D3D11_BLEND_DESC bd{};
+    bd.RenderTarget[0].BlendEnable = FALSE;
+    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    device_->CreateBlendState(&bd, &blit_bs_);
+
+    return blit_vs_ && blit_ps_ && blit_sampler_ && blit_rs_ && blit_dss_ && blit_bs_;
+}
+
+bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, ID3D11DeviceContext* context) {
+    if (initialized_ || failed_permanently_) return initialized_;
+    device_ = device;
+    context_ = context;
+
+    if (!LoadLoaderAndProcs(exe_dir)) {
+        failed_permanently_ = true;
+        return false;
+    }
+
+    const char* exts[] = { XR_KHR_D3D11_ENABLE_EXTENSION_NAME };
+    XrInstanceCreateInfo ici{XR_TYPE_INSTANCE_CREATE_INFO};
+    std::strcpy(ici.applicationInfo.applicationName, "TT3VR");
+    ici.applicationInfo.applicationVersion = 1;
+    std::strcpy(ici.applicationInfo.engineName, "PlayAll");
+    ici.applicationInfo.engineVersion = 1;
+    ici.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+    ici.enabledExtensionCount = 1;
+    ici.enabledExtensionNames = exts;
+
+    XrResult r = pfn_create_instance_(&ici, &instance_);
+    if (XR_FAILED(r)) {
+        Log::Line("[openxr] xrCreateInstance failed (res=%d) - is Virtual Desktop / SteamVR running?", static_cast<int>(r));
+        failed_permanently_ = true;
+        return false;
+    }
+
+#define LOAD_XR(name, member) \
+    if (XR_FAILED(pfn_get_proc_(instance_, #name, reinterpret_cast<PFN_xrVoidFunction*>(&member))) || !member) { \
+        Log::Line("[openxr] ERROR: failed to resolve %s", #name); \
+        failed_permanently_ = true; \
+        return false; \
+    }
+
+    LOAD_XR(xrDestroyInstance, pfn_destroy_instance_);
+    LOAD_XR(xrGetInstanceProperties, pfn_get_instance_props_);
+    LOAD_XR(xrGetSystem, pfn_get_system_);
+    LOAD_XR(xrGetSystemProperties, pfn_get_system_props_);
+    LOAD_XR(xrEnumerateViewConfigurationViews, pfn_enum_view_cfg_);
+    LOAD_XR(xrGetD3D11GraphicsRequirementsKHR, pfn_get_d3d11_reqs_);
+    LOAD_XR(xrCreateSession, pfn_create_session_);
+    LOAD_XR(xrDestroySession, pfn_destroy_session_);
+    LOAD_XR(xrBeginSession, pfn_begin_session_);
+    LOAD_XR(xrEndSession, pfn_end_session_);
+    LOAD_XR(xrCreateReferenceSpace, pfn_create_ref_space_);
+    LOAD_XR(xrDestroySpace, pfn_destroy_space_);
+    LOAD_XR(xrEnumerateSwapchainFormats, pfn_enum_sc_formats_);
+    LOAD_XR(xrCreateSwapchain, pfn_create_swapchain_);
+    LOAD_XR(xrDestroySwapchain, pfn_destroy_swapchain_);
+    LOAD_XR(xrEnumerateSwapchainImages, pfn_enum_sc_images_);
+    LOAD_XR(xrAcquireSwapchainImage, pfn_acquire_sc_image_);
+    LOAD_XR(xrWaitSwapchainImage, pfn_wait_sc_image_);
+    LOAD_XR(xrReleaseSwapchainImage, pfn_release_sc_image_);
+    LOAD_XR(xrPollEvent, pfn_poll_event_);
+    LOAD_XR(xrWaitFrame, pfn_wait_frame_);
+    LOAD_XR(xrBeginFrame, pfn_begin_frame_);
+    LOAD_XR(xrEndFrame, pfn_end_frame_);
+    LOAD_XR(xrLocateViews, pfn_locate_views_);
+#undef LOAD_XR
+
+    XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
+    if (XR_SUCCEEDED(pfn_get_instance_props_(instance_, &ip))) {
+        Log::Line("[openxr] Runtime: %s (v%u.%u.%u)", ip.runtimeName,
+                  XR_VERSION_MAJOR(ip.runtimeVersion),
+                  XR_VERSION_MINOR(ip.runtimeVersion),
+                  XR_VERSION_PATCH(ip.runtimeVersion));
+    }
+
+    XrSystemGetInfo sgi{XR_TYPE_SYSTEM_GET_INFO};
+    sgi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    r = pfn_get_system_(instance_, &sgi, &system_id_);
+    if (XR_FAILED(r)) {
+        Log::Line("[openxr] xrGetSystem failed (res=%d) - headset not detected", static_cast<int>(r));
+        failed_permanently_ = true;
+        return false;
+    }
+
+    XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES};
+    if (XR_SUCCEEDED(pfn_get_system_props_(instance_, system_id_, &sp))) {
+        Log::Line("[openxr] HMD System: %s", sp.systemName);
+    }
+
+    uint32_t view_count = 0;
+    pfn_enum_view_cfg_(instance_, system_id_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &view_count, nullptr);
+    if (view_count < 2) {
+        Log::Line("[openxr] ERROR: expected 2 stereo views, got %u", view_count);
+        failed_permanently_ = true;
+        return false;
+    }
+    std::vector<XrViewConfigurationView> vcfg(view_count, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
+    pfn_enum_view_cfg_(instance_, system_id_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, view_count, &view_count, vcfg.data());
+    rec_width_ = vcfg[0].recommendedImageRectWidth;
+    rec_height_ = vcfg[0].recommendedImageRectHeight;
+    Log::Line("[openxr] Recommended per-eye swapchain size: %ux%u", rec_width_, rec_height_);
+
+    XrGraphicsRequirementsD3D11KHR reqs{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
+    r = pfn_get_d3d11_reqs_(instance_, system_id_, &reqs);
+    if (XR_FAILED(r)) {
+        Log::Line("[openxr] ERROR: xrGetD3D11GraphicsRequirementsKHR failed (res=%d)", static_cast<int>(r));
+        failed_permanently_ = true;
+        return false;
+    }
+
+    XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
+    binding.device = device_;
+
+    XrSessionCreateInfo sci{XR_TYPE_SESSION_CREATE_INFO};
+    sci.next = &binding;
+    sci.systemId = system_id_;
+    r = pfn_create_session_(instance_, &sci, &session_);
+    if (XR_FAILED(r)) {
+        Log::Line("[openxr] ERROR: xrCreateSession failed (res=%d)", static_cast<int>(r));
+        failed_permanently_ = true;
+        return false;
+    }
+
+    XrReferenceSpaceCreateInfo rsci{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    rsci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    rsci.poseInReferenceSpace.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+    rsci.poseInReferenceSpace.position = {0.0f, 0.0f, 0.0f};
+    r = pfn_create_ref_space_(session_, &rsci, &local_space_);
+    if (XR_FAILED(r)) {
+        Log::Line("[openxr] ERROR: xrCreateReferenceSpace failed (res=%d)", static_cast<int>(r));
+        failed_permanently_ = true;
+        return false;
+    }
+
+    uint32_t fmt_count = 0;
+    pfn_enum_sc_formats_(session_, 0, &fmt_count, nullptr);
+    std::vector<int64_t> fmts(fmt_count);
+    pfn_enum_sc_formats_(session_, fmt_count, &fmt_count, fmts.data());
+
+    const DXGI_FORMAT preferred[] = {
+        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+    };
+    swapchain_format_ = fmts.empty() ? static_cast<int64_t>(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) : fmts[0];
+    for (DXGI_FORMAT pref : preferred) {
+        for (int64_t avail : fmts) {
+            if (avail == static_cast<int64_t>(pref)) {
+                swapchain_format_ = avail;
+                goto found_fmt;
+            }
+        }
+    }
+found_fmt:
+    Log::Line("[openxr] Selected swapchain DXGI_FORMAT=%lld", static_cast<long long>(swapchain_format_));
+
+    for (int eye = 0; eye < 2; ++eye) {
+        XrSwapchainCreateInfo scci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        scci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        scci.format = swapchain_format_;
+        scci.sampleCount = 1;
+        scci.width = rec_width_;
+        scci.height = rec_height_;
+        scci.faceCount = 1;
+        scci.arraySize = 1;
+        scci.mipCount = 1;
+
+        r = pfn_create_swapchain_(session_, &scci, &eyes_[eye].handle);
+        if (XR_FAILED(r)) {
+            Log::Line("[openxr] ERROR: xrCreateSwapchain(eye %d) failed (res=%d)", eye, static_cast<int>(r));
+            failed_permanently_ = true;
+            return false;
+        }
+
+        uint32_t img_count = 0;
+        pfn_enum_sc_images_(eyes_[eye].handle, 0, &img_count, nullptr);
+        eyes_[eye].images.resize(img_count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+        pfn_enum_sc_images_(eyes_[eye].handle, img_count, &img_count,
+                            reinterpret_cast<XrSwapchainImageBaseHeader*>(eyes_[eye].images.data()));
+
+        eyes_[eye].rtvs.resize(img_count, nullptr);
+        D3D11_RENDER_TARGET_VIEW_DESC rtv_desc{};
+        rtv_desc.Format = static_cast<DXGI_FORMAT>(swapchain_format_);
+        rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        for (uint32_t i = 0; i < img_count; ++i) {
+            HRESULT hr = device_->CreateRenderTargetView(eyes_[eye].images[i].texture, &rtv_desc, &eyes_[eye].rtvs[i]);
+            if (FAILED(hr)) {
+                Log::Line("[dx11] ERROR: CreateRenderTargetView(eye %d img %u) failed hr=0x%08X",
+                          eye, i, static_cast<unsigned>(hr));
+                failed_permanently_ = true;
+                return false;
+            }
+        }
+    }
+
+    if (!CreateBlitPipeline()) {
+        failed_permanently_ = true;
+        return false;
+    }
+
+    initialized_ = true;
+    Log::Line("[openxr] SUCCESS: OpenXR D3D11 session ready!");
+    return true;
+}
+
+void OpenXrD3D11::PollEvents() {
+    if (!initialized_) return;
+    XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
+    while (pfn_poll_event_(instance_, &ev) == XR_SUCCESS) {
+        if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+            const auto* sc = reinterpret_cast<const XrEventDataSessionStateChanged*>(&ev);
+            session_state_ = sc->state;
+            Log::Line("[openxr] Session state -> %d", static_cast<int>(session_state_));
+            if (session_state_ == XR_SESSION_STATE_READY) {
+                XrSessionBeginInfo sbi{XR_TYPE_SESSION_BEGIN_INFO};
+                sbi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                if (XR_SUCCEEDED(pfn_begin_session_(session_, &sbi))) {
+                    session_running_ = true;
+                    Log::Line("[openxr] xrBeginSession succeeded (VR active)");
+                }
+            } else if (session_state_ == XR_SESSION_STATE_STOPPING) {
+                session_running_ = false;
+                pfn_end_session_(session_);
+                Log::Line("[openxr] xrEndSession called");
+            }
+        }
+        ev = {XR_TYPE_EVENT_DATA_BUFFER};
+    }
+}
+
+bool OpenXrD3D11::EnsureStagingCopy(ID3D11Texture2D* backbuffer) {
+    D3D11_TEXTURE2D_DESC desc{};
+    backbuffer->GetDesc(&desc);
+    if (copy_tex_ && copy_w_ == desc.Width && copy_h_ == desc.Height && copy_fmt_ == desc.Format) {
+        return true;
+    }
+    SafeRelease(copy_srv_);
+    SafeRelease(copy_tex_);
+
+    D3D11_TEXTURE2D_DESC cd{};
+    cd.Width = desc.Width;
+    cd.Height = desc.Height;
+    cd.MipLevels = 1;
+    cd.ArraySize = 1;
+    cd.Format = desc.Format;
+    cd.SampleDesc.Count = 1;
+    cd.Usage = D3D11_USAGE_DEFAULT;
+    cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    HRESULT hr = device_->CreateTexture2D(&cd, nullptr, &copy_tex_);
+    if (FAILED(hr) || !copy_tex_) {
+        Log::Line("[dx11] ERROR: CreateTexture2D copy_tex failed hr=0x%08X fmt=%u %ux%u",
+                  static_cast<unsigned>(hr), static_cast<unsigned>(desc.Format), desc.Width, desc.Height);
+        return false;
+    }
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+    srvd.Format = TypelessToSrvFormat(desc.Format);
+    srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srvd.Texture2D.MipLevels = 1;
+    hr = device_->CreateShaderResourceView(copy_tex_, &srvd, &copy_srv_);
+    if (FAILED(hr) || !copy_srv_) {
+        Log::Line("[dx11] ERROR: CreateShaderResourceView failed hr=0x%08X fmt=%u",
+                  static_cast<unsigned>(hr), static_cast<unsigned>(srvd.Format));
+        SafeRelease(copy_tex_);
+        return false;
+    }
+    copy_w_ = desc.Width;
+    copy_h_ = desc.Height;
+    copy_fmt_ = desc.Format;
+    Log::Line("[dx11] Backbuffer capture texture created: %ux%u fmt=%u", copy_w_, copy_h_, static_cast<unsigned>(copy_fmt_));
+    return true;
+}
+
+bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv, uint32_t w, uint32_t h) {
+    if (!EnsureStagingCopy(src_tex)) return false;
+    context_->CopyResource(copy_tex_, src_tex);
+
+    // Save D3D11 immediate context state so TT3 and ReShade remain untouched.
+    ID3D11RenderTargetView* prev_rtv = nullptr;
+    ID3D11DepthStencilView* prev_dsv = nullptr;
+    context_->OMGetRenderTargets(1, &prev_rtv, &prev_dsv);
+
+    UINT prev_vp_count = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    D3D11_VIEWPORT prev_vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+    context_->RSGetViewports(&prev_vp_count, prev_vps);
+
+    ID3D11VertexShader* prev_vs = nullptr;
+    ID3D11PixelShader* prev_ps = nullptr;
+    ID3D11GeometryShader* prev_gs = nullptr;
+    context_->VSGetShader(&prev_vs, nullptr, nullptr);
+    context_->PSGetShader(&prev_ps, nullptr, nullptr);
+    context_->GSGetShader(&prev_gs, nullptr, nullptr);
+
+    ID3D11ShaderResourceView* prev_srv = nullptr;
+    ID3D11SamplerState* prev_samp = nullptr;
+    context_->PSGetShaderResources(0, 1, &prev_srv);
+    context_->PSGetSamplers(0, 1, &prev_samp);
+
+    ID3D11RasterizerState* prev_rs = nullptr;
+    ID3D11DepthStencilState* prev_dss = nullptr;
+    UINT prev_stencil = 0;
+    ID3D11BlendState* prev_bs = nullptr;
+    float prev_bf[4]{};
+    UINT prev_mask = 0;
+    context_->RSGetState(&prev_rs);
+    context_->OMGetDepthStencilState(&prev_dss, &prev_stencil);
+    context_->OMGetBlendState(&prev_bs, prev_bf, &prev_mask);
+
+    ID3D11InputLayout* prev_il = nullptr;
+    D3D11_PRIMITIVE_TOPOLOGY prev_topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    context_->IAGetInputLayout(&prev_il);
+    context_->IAGetPrimitiveTopology(&prev_topo);
+
+    // Draw fullscreen triangle
+    D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
+    context_->OMSetRenderTargets(1, &dst_rtv, nullptr);
+    context_->RSSetViewports(1, &vp);
+    context_->RSSetState(blit_rs_);
+    context_->OMSetDepthStencilState(blit_dss_, 0);
+    const float bf[4] = {0, 0, 0, 0};
+    context_->OMSetBlendState(blit_bs_, bf, 0xFFFFFFFFu);
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(blit_vs_, nullptr, 0);
+    context_->GSSetShader(nullptr, nullptr, 0);
+    context_->PSSetShader(blit_ps_, nullptr, 0);
+    context_->PSSetShaderResources(0, 1, &copy_srv_);
+    context_->PSSetSamplers(0, 1, &blit_sampler_);
+    context_->Draw(3, 0);
+
+    // Unbind SRV before restoring
+    ID3D11ShaderResourceView* null_srv = nullptr;
+    context_->PSSetShaderResources(0, 1, &null_srv);
+
+    // Restore state
+    context_->OMSetRenderTargets(1, &prev_rtv, prev_dsv);
+    context_->RSSetViewports(prev_vp_count, prev_vps);
+    context_->RSSetState(prev_rs);
+    context_->OMSetDepthStencilState(prev_dss, prev_stencil);
+    context_->OMSetBlendState(prev_bs, prev_bf, prev_mask);
+    context_->IASetInputLayout(prev_il);
+    context_->IASetPrimitiveTopology(prev_topo);
+    context_->VSSetShader(prev_vs, nullptr, 0);
+    context_->GSSetShader(prev_gs, nullptr, 0);
+    context_->PSSetShader(prev_ps, nullptr, 0);
+    context_->PSSetShaderResources(0, 1, &prev_srv);
+    context_->PSSetSamplers(0, 1, &prev_samp);
+
+    SafeRelease(prev_rtv);
+    SafeRelease(prev_dsv);
+    SafeRelease(prev_vs);
+    SafeRelease(prev_ps);
+    SafeRelease(prev_gs);
+    SafeRelease(prev_srv);
+    SafeRelease(prev_samp);
+    SafeRelease(prev_rs);
+    SafeRelease(prev_dss);
+    SafeRelease(prev_bs);
+    SafeRelease(prev_il);
+    return true;
+}
+
+bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
+                                       int eye_index,
+                                       const EyePoseState& rendered_eye) {
+    if (!initialized_ || !session_running_ || !backbuffer) return false;
+    eye_index = (eye_index == 1) ? 1 : 0;
+
+    XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameState fs{XR_TYPE_FRAME_STATE};
+    if (XR_FAILED(pfn_wait_frame_(session_, &fwi, &fs))) return false;
+
+    XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO};
+    if (XR_FAILED(pfn_begin_frame_(session_, &fbi))) return false;
+
+    // Locate fresh views for the NEXT frame (and fallback if rendered_eye isn't valid yet).
+    XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
+    vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    vli.displayTime = fs.predictedDisplayTime;
+    vli.space = local_space_;
+    XrViewState vs{XR_TYPE_VIEW_STATE};
+    XrView xr_views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    uint32_t out_count = 0;
+    if (XR_SUCCEEDED(pfn_locate_views_(session_, &vli, &vs, 2, &out_count, xr_views)) && out_count >= 2) {
+        const bool pose_ok = (vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
+        for (int i = 0; i < 2; ++i) {
+            latest_views_[i].pose = xr_views[i].pose;
+            latest_views_[i].fov = xr_views[i].fov;
+            latest_views_[i].valid = pose_ok;
+        }
+    }
+
+    bool submitted_layer = false;
+    XrCompositionLayerProjection proj_layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    XrCompositionLayerProjectionView proj_views[2] = {
+        {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
+        {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
+    };
+
+    if (fs.shouldRender) {
+        // Acquire and update the swapchain for eye_index (and also bootstrap the other eye on very first frame).
+        const int eyes_to_update[2] = {eye_index, 1 - eye_index};
+        const int update_count = eyes_[1 - eye_index].has_submitted_once ? 1 : 2;
+
+        for (int u = 0; u < update_count; ++u) {
+            const int e = eyes_to_update[u];
+            uint32_t img_idx = 0;
+            XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            if (XR_SUCCEEDED(pfn_acquire_sc_image_(eyes_[e].handle, &ai, &img_idx))) {
+                XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+                wi.timeout = XR_INFINITE_DURATION;
+                if (XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[e].handle, &wi))) {
+                    BlitTextureToRtv(backbuffer, eyes_[e].rtvs[img_idx], rec_width_, rec_height_);
+                }
+                XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                pfn_release_sc_image_(eyes_[e].handle, &ri);
+                eyes_[e].has_submitted_once = true;
+                eyes_[e].submitted_pose = (e == eye_index && rendered_eye.valid)
+                                        ? rendered_eye
+                                        : latest_views_[e];
+            }
+        }
+
+        if (eyes_[0].has_submitted_once && eyes_[1].has_submitted_once && latest_views_[0].valid) {
+            for (int e = 0; e < 2; ++e) {
+                const EyePoseState& ep = eyes_[e].submitted_pose.valid ? eyes_[e].submitted_pose : latest_views_[e];
+                proj_views[e].pose = ep.pose;
+                proj_views[e].fov = ep.fov;
+                proj_views[e].subImage.swapchain = eyes_[e].handle;
+                proj_views[e].subImage.imageRect.offset = {0, 0};
+                proj_views[e].subImage.imageRect.extent = {
+                    static_cast<int32_t>(rec_width_),
+                    static_cast<int32_t>(rec_height_),
+                };
+                proj_views[e].subImage.imageArrayIndex = 0;
+            }
+            proj_layer.space = local_space_;
+            proj_layer.viewCount = 2;
+            proj_layer.views = proj_views;
+            submitted_layer = true;
+        }
+    }
+
+    const XrCompositionLayerBaseHeader* layers[1] = {
+        reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj_layer)
+    };
+    XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
+    fei.displayTime = fs.predictedDisplayTime;
+    fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    fei.layerCount = submitted_layer ? 1 : 0;
+    fei.layers = submitted_layer ? layers : nullptr;
+    pfn_end_frame_(session_, &fei);
+    return true;
+}
+
+bool OpenXrD3D11::GetLatestViews(EyePoseState out_views[2]) const {
+    if (!initialized_ || !latest_views_[0].valid || !latest_views_[1].valid) return false;
+    out_views[0] = latest_views_[0];
+    out_views[1] = latest_views_[1];
+    return true;
+}
+
+void OpenXrD3D11::Shutdown() {
+    SafeRelease(copy_srv_);
+    SafeRelease(copy_tex_);
+    SafeRelease(blit_vs_);
+    SafeRelease(blit_ps_);
+    SafeRelease(blit_sampler_);
+    SafeRelease(blit_rs_);
+    SafeRelease(blit_dss_);
+    SafeRelease(blit_bs_);
+
+    for (int e = 0; e < 2; ++e) {
+        for (auto*& rtv : eyes_[e].rtvs) SafeRelease(rtv);
+        eyes_[e].rtvs.clear();
+        if (eyes_[e].handle != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
+            pfn_destroy_swapchain_(eyes_[e].handle);
+            eyes_[e].handle = XR_NULL_HANDLE;
+        }
+    }
+    if (local_space_ != XR_NULL_HANDLE && pfn_destroy_space_) {
+        pfn_destroy_space_(local_space_);
+        local_space_ = XR_NULL_HANDLE;
+    }
+    if (session_ != XR_NULL_HANDLE && pfn_destroy_session_) {
+        pfn_destroy_session_(session_);
+        session_ = XR_NULL_HANDLE;
+    }
+    if (instance_ != XR_NULL_HANDLE && pfn_destroy_instance_) {
+        pfn_destroy_instance_(instance_);
+        instance_ = XR_NULL_HANDLE;
+    }
+    initialized_ = false;
+    session_running_ = false;
+}
+
+}  // namespace tt3_vr

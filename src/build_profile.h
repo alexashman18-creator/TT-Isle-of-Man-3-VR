@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Alex Ashman and TT3 VR contributors
+// Engine offsets and PE fingerprint derived from itsloopyo/tt-isle-of-man-ride-on-the-edge-3-headtracking (MIT).
+
+#pragma once
+
+#include <windows.h>
+#include <cstdint>
+#include "safe_memory.h"
+
+namespace tt3_vr {
+
+struct PeFingerprint {
+    std::uint32_t TimeDateStamp = 0;
+    std::uint32_t SizeOfImage = 0;
+    std::uint32_t CheckSum = 0;
+
+    bool Matches(const PeFingerprint& o) const {
+        return TimeDateStamp == o.TimeDateStamp
+            && SizeOfImage == o.SizeOfImage
+            && CheckSum == o.CheckSum;
+    }
+};
+
+struct OffsetTable {
+    std::uint32_t renderer_do_update_rva;
+    std::uint32_t init_from_camera_rva;
+    std::uint32_t set_view_projection_rva;
+    std::uint32_t rebuild_frustum_rva;
+
+    std::uint32_t renderer_split_mode;
+    std::uint32_t renderer_main_view;
+    std::uint32_t renderer_main_camera;
+
+    std::uint32_t view_eye;
+    std::uint32_t view_culling_eye;
+    std::uint32_t view_transform;
+    std::uint32_t transform_projection;
+    std::uint32_t lock_culling_query_rva;
+
+    std::uint32_t camera_node_index;
+    std::uint32_t camera_fov;
+    std::uint32_t node_transforms_ptr_rva;
+    std::uint32_t node_transform_stride;
+
+    // Helmet shell & player camera lookup (for preventing helmet clipping in VR)
+    std::uint32_t game_engine_ptr_rva;
+    std::uint32_t engine_player_count;
+    std::uint32_t engine_players;
+    std::uint32_t player_camera;
+    std::uint32_t ktu_camera_graphics_camera;
+    std::uint32_t helmet_placement_rva;
+    std::uint32_t actor_set_world_matrix_rva;
+    std::uint32_t rider_helmet_actor;
+};
+
+struct BuildProfile {
+    const char* Name;
+    PeFingerprint Fingerprint;
+    OffsetTable Offsets;
+};
+
+// TT Isle of Man: Ride on the Edge 3, Steam app 1924170 (built 2024-12-12 21:10:45 UTC).
+inline constexpr BuildProfile kSteamProfile_20241212 = {
+    "steam-win64-20241212",
+    { 0x675B5155u, 0x01E78000u, 0x00000000u },
+    {
+        /* renderer_do_update_rva     */ 0x0086F6C0u,
+        /* init_from_camera_rva       */ 0x00C6BE40u,
+        /* set_view_projection_rva    */ 0x00C65800u,
+        /* rebuild_frustum_rva        */ 0x00C6C440u,
+        /* renderer_split_mode        */ 0xC90u,
+        /* renderer_main_view         */ 0x30u,
+        /* renderer_main_camera       */ 0xE50u,
+        /* view_eye                   */ 0x00u,
+        /* view_culling_eye           */ 0x0Cu,
+        /* view_transform             */ 0x18u,
+        /* transform_projection       */ 0xC0u,
+        /* lock_culling_query_rva     */ 0x01C4F308u,
+        /* camera_node_index          */ 0x50u,
+        /* camera_fov                 */ 0x98u,
+        /* node_transforms_ptr_rva    */ 0x01C07528u,
+        /* node_transform_stride      */ 0x30u,
+        /* game_engine_ptr_rva        */ 0x01C5A260u,
+        /* engine_player_count        */ 0x3ECu,
+        /* engine_players             */ 0x3F0u,
+        /* player_camera              */ 0x18u,
+        /* ktu_camera_graphics_camera */ 0x10u,
+        /* helmet_placement_rva       */ 0x005A3B30u,
+        /* actor_set_world_matrix_rva */ 0x006587C0u,
+        /* rider_helmet_actor         */ 0x1010u,
+    },
+};
+
+inline bool ReadPeFingerprint(HMODULE mod, PeFingerprint& out) {
+    const auto base = reinterpret_cast<std::uintptr_t>(mod);
+    IMAGE_DOS_HEADER dos{};
+    if (!SafeRead(base, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE) return false;
+    IMAGE_NT_HEADERS64 nt{};
+    if (!SafeRead(base + static_cast<std::uintptr_t>(dos.e_lfanew), nt)
+        || nt.Signature != IMAGE_NT_SIGNATURE) {
+        return false;
+    }
+    out.TimeDateStamp = nt.FileHeader.TimeDateStamp;
+    out.SizeOfImage = nt.OptionalHeader.SizeOfImage;
+    out.CheckSum = nt.OptionalHeader.CheckSum;
+    return true;
+}
+
+}  // namespace tt3_vr
