@@ -8,7 +8,9 @@
 #include <d3d11.h>
 #include <dxgi.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -33,6 +35,10 @@ using RebuildFrustumFn = void(__fastcall*)(void*);
 using HelmetPlacementFn = int(__fastcall*)(void*);
 using ActorSetWorldMatrixFn = void(__fastcall*)(void*, const float*);
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using GetWindowClientSizeFn = void(__fastcall*)(HWND, int*, int*);
+using Dx11DeviceResetWindowFn = int(__fastcall*)(void*, void*);
+using GetVideoDeviceFn = void*(__fastcall*)();
+using Dx11SetDeviceResetNeededFn = void(__fastcall*)(void*, void*);
 
 DoUpdateFn g_orig_do_update = nullptr;
 InitFromCameraFn g_orig_init_from_camera = nullptr;
@@ -41,6 +47,10 @@ RebuildFrustumFn g_rebuild_frustum = nullptr;
 HelmetPlacementFn g_orig_helmet_placement = nullptr;
 ActorSetWorldMatrixFn g_orig_actor_set_world_matrix = nullptr;
 PresentFn g_orig_present = nullptr;
+GetWindowClientSizeFn g_orig_get_window_client_size = nullptr;
+Dx11DeviceResetWindowFn g_orig_dx11_device_reset_window = nullptr;
+GetVideoDeviceFn g_get_video_device = nullptr;
+Dx11SetDeviceResetNeededFn g_set_device_reset_needed = nullptr;
 
 OffsetTable g_offsets{};
 std::uintptr_t g_node_transforms_static = 0;
@@ -57,6 +67,7 @@ std::atomic<bool> g_override_proj{true};
 std::atomic<bool> g_recenter_requested{true};  // Auto-center on first valid HMD pose
 std::atomic<bool> g_focus_requested{false};
 std::atomic<bool> g_main_view_rendered_this_frame{false};
+std::atomic<bool> g_vr_resize_triggered{false};
 HWND g_game_hwnd = nullptr;
 
 Quat g_ref_inv_yaw{0.0f, 0.0f, 0.0f, 1.0f};
@@ -64,6 +75,7 @@ Vec3 g_ref_pos{0.0f, 0.0f, 0.0f};
 bool g_has_reference = false;
 
 std::uint64_t g_frame_counter = 0;
+std::uint64_t g_last_log_frame = 0;
 int g_rendered_eye = 0;
 EyePoseState g_rendered_pose{};
 bool g_logged_proj_once = false;
@@ -78,6 +90,48 @@ bool g_prev_projection_toggle = false;
 thread_local std::uintptr_t t_renderer = 0;
 thread_local std::uintptr_t t_placing_helmet = 0;
 thread_local bool t_in_present = false;
+thread_local bool t_in_device_reset = false;
+
+bool ComputeTargetVrRenderSize(int& out_w, int& out_h) {
+    if (!g_cfg.force_vr_resolution) return false;
+    int w = 0;
+    int h = 0;
+    if (g_cfg.render_width > 0 && g_cfg.render_height > 0) {
+        w = g_cfg.render_width;
+        h = g_cfg.render_height;
+    } else if (g_xr.IsInitialized() && g_xr.RecommendedWidth() > 0 && g_xr.RecommendedHeight() > 0) {
+        w = static_cast<int>(std::lround(static_cast<double>(g_xr.RecommendedWidth()) * g_cfg.render_scale));
+        h = static_cast<int>(std::lround(static_cast<double>(g_xr.RecommendedHeight()) * g_cfg.render_scale));
+    } else {
+        return false;
+    }
+    w = std::clamp(w, 640, 4096) & ~1;
+    h = std::clamp(h, 480, 4096) & ~1;
+    out_w = w;
+    out_h = h;
+    return true;
+}
+
+int __fastcall Dx11DeviceResetWindowDetour(void* video_device, void* win32_window) {
+    t_in_device_reset = true;
+    const int res = g_orig_dx11_device_reset_window(video_device, win32_window);
+    t_in_device_reset = false;
+    return res;
+}
+
+void __fastcall GetWindowClientSizeDetour(HWND hwnd, int* out_w, int* out_h) {
+    g_orig_get_window_client_size(hwnd, out_w, out_h);
+    if (!t_in_device_reset || !g_cfg.force_vr_resolution || !out_w || !out_h) return;
+    if (*out_w < 640 || *out_h < 480) return;  // Ignore minimized/dummy windows
+    int target_w = 0, target_h = 0;
+    if (!ComputeTargetVrRenderSize(target_w, target_h)) return;
+    if (*out_w != target_w || *out_h != target_h) {
+        Log::Line("[vr] Engine render resolution override: %dx%d -> %dx%d (scale=%.2f)",
+                  *out_w, *out_h, target_w, target_h, g_cfg.render_scale);
+        *out_w = target_w;
+        *out_h = target_h;
+    }
+}
 
 std::wstring GetExePath() {
     wchar_t buf[MAX_PATH * 4]{};
@@ -294,9 +348,16 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
 
     const ULONGLONG now = GetTickCount64();
     if (now - g_last_log_tick >= g_cfg.log_interval_ms) {
+        const double dt_s = (g_last_log_tick > 0 && now > g_last_log_tick)
+            ? static_cast<double>(now - g_last_log_tick) * 0.001
+            : 0.0;
+        const double fps = (dt_s > 0.0) ? static_cast<double>(g_frame_counter - g_last_log_frame) / dt_s : 0.0;
         g_last_log_tick = now;
-        Log::Line("[vr] frame=%llu eye=%s p_rel=(%.3f,%.3f,%.3f) fov=(L%.2f R%.2f U%.2f D%.2f)",
+        g_last_log_frame = g_frame_counter;
+        Log::Line("[vr] frame=%llu fps=%.1f bb=%ux%u eye=%s p_rel=(%.3f,%.3f,%.3f) fov=(L%.2f R%.2f U%.2f D%.2f)",
                   static_cast<unsigned long long>(g_frame_counter),
+                  fps,
+                  g_xr.BackbufferWidth(), g_xr.BackbufferHeight(),
                   eye == 0 ? "L" : "R",
                   p_rel.x, p_rel.y, p_rel.z,
                   views[eye].fov.angleLeft, views[eye].fov.angleRight,
@@ -426,7 +487,26 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     eye = g_rendered_eye;
                     pose = g_rendered_pose;
                 }
-                g_xr.SubmitEyeAndEndFrame(bb, eye, pose, use_cinema);
+                if (g_cfg.force_vr_resolution && !g_vr_resize_triggered.load()) {
+                    D3D11_TEXTURE2D_DESC bbd{};
+                    bb->GetDesc(&bbd);
+                    int target_w = 0, target_h = 0;
+                    if (ComputeTargetVrRenderSize(target_w, target_h) && bbd.Width > 640) {
+                        if (static_cast<int>(bbd.Width) == target_w && static_cast<int>(bbd.Height) == target_h) {
+                            g_vr_resize_triggered.store(true);
+                        } else if (g_get_video_device && g_set_device_reset_needed) {
+                            void* vdev = g_get_video_device();
+                            if (vdev) {
+                                g_vr_resize_triggered.store(true);
+                                Log::Line("[vr] Triggering PlayAll DeviceReset to switch %ux%u -> %dx%d",
+                                          bbd.Width, bbd.Height, target_w, target_h);
+                                g_set_device_reset_needed(vdev, nullptr);
+                            }
+                        }
+                    }
+                }
+                g_xr.SubmitEyeAndEndFrame(bb, eye, pose, use_cinema,
+                                          g_cfg.fxaa_enabled, g_cfg.sharpen_strength);
                 bb->Release();
             }
             if (g_cfg.disable_game_vsync) {
@@ -506,9 +586,12 @@ DWORD WINAPI InitThread(LPVOID) {
     g_cfg = LoadOrCreateVrConfig(g_exe_dir + L"\\TT3VR.ini");
     g_vr_camera_enabled.store(g_cfg.enabled);
     g_override_proj.store(g_cfg.override_projection);
-    Log::Line("[config] Enabled=%d RenderMode=%d WorldScale=%.2f IPD_Override=%.4f OverrideProj=%d CarryHelmet=%d RecenterVK=0x%X",
+    Log::Line("[config] Enabled=%d RenderMode=%d WorldScale=%.2f IPD_Override=%.4f OverrideProj=%d CarryHelmet=%d ForceVrRes=%d RenderScale=%.2f (%dx%d) FXAA=%d Sharpen=%.2f RecenterVK=0x%X",
               g_cfg.enabled ? 1 : 0, g_cfg.render_mode, g_cfg.world_scale, g_cfg.ipd_override,
-              g_cfg.override_projection ? 1 : 0, g_cfg.carry_helmet ? 1 : 0, g_cfg.recenter_key_vk);
+              g_cfg.override_projection ? 1 : 0, g_cfg.carry_helmet ? 1 : 0,
+              g_cfg.force_vr_resolution ? 1 : 0, g_cfg.render_scale,
+              g_cfg.render_width, g_cfg.render_height,
+              g_cfg.fxaa_enabled ? 1 : 0, g_cfg.sharpen_strength, g_cfg.recenter_key_vk);
 
     if (!g_cfg.enabled) {
         Log::Line("[vr] Disabled in TT3VR.ini; staying dormant");
@@ -530,6 +613,8 @@ DWORD WINAPI InitThread(LPVOID) {
     g_lock_culling_query = reinterpret_cast<const bool*>(base + g_offsets.lock_culling_query_rva);
     g_set_view_projection = reinterpret_cast<SetViewProjectionFn>(base + g_offsets.set_view_projection_rva);
     g_rebuild_frustum = reinterpret_cast<RebuildFrustumFn>(base + g_offsets.rebuild_frustum_rva);
+    g_get_video_device = reinterpret_cast<GetVideoDeviceFn>(base + g_offsets.get_video_device_rva);
+    g_set_device_reset_needed = reinterpret_cast<Dx11SetDeviceResetNeededFn>(base + g_offsets.dx11_set_device_reset_needed_rva);
 
     if (MH_Initialize() != MH_OK) {
         Log::Line("[hook] ERROR: MH_Initialize failed");
@@ -554,6 +639,12 @@ DWORD WINAPI InitThread(LPVOID) {
               reinterpret_cast<void**>(&g_orig_helmet_placement), "HelmetPlacement")) return 0;
     if (!hook(g_offsets.actor_set_world_matrix_rva, reinterpret_cast<void*>(&ActorSetWorldMatrixDetour),
               reinterpret_cast<void**>(&g_orig_actor_set_world_matrix), "Actor::SetWorldMatrix")) return 0;
+    if (g_cfg.force_vr_resolution) {
+        hook(g_offsets.dx11_device_reset_window_rva, reinterpret_cast<void*>(&Dx11DeviceResetWindowDetour),
+             reinterpret_cast<void**>(&g_orig_dx11_device_reset_window), "VideoDeviceDX11Windows::DeviceReset");
+        hook(g_offsets.get_window_client_size_rva, reinterpret_cast<void*>(&GetWindowClientSizeDetour),
+             reinterpret_cast<void**>(&g_orig_get_window_client_size), "GetWindowClientSize");
+    }
 
     HookDxgiSwapChainPresent();
     return 0;

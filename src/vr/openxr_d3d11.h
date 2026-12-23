@@ -43,19 +43,24 @@ public:
     bool SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                               int eye_index,
                               const EyePoseState& rendered_eye,
-                              bool use_cinema_quad = false);
+                              bool use_cinema_quad = false,
+                              bool fxaa_enabled = false,
+                              float sharpen_strength = 0.0f);
 
     // Latest predicted poses/FOVs for the next game frame.
     bool GetLatestViews(EyePoseState out_views[2]) const;
 
     uint32_t RecommendedWidth() const { return rec_width_; }
     uint32_t RecommendedHeight() const { return rec_height_; }
+    uint32_t BackbufferWidth() const { return copy_w_; }
+    uint32_t BackbufferHeight() const { return copy_h_; }
 
 private:
     bool LoadLoaderAndProcs(const std::wstring& exe_dir);
     bool CreateBlitPipeline();
     bool EnsureStagingCopy(ID3D11Texture2D* backbuffer);
-    bool BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv, uint32_t w, uint32_t h);
+    bool BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv,
+                          uint32_t w, uint32_t h, bool fxaa_enabled, float sharpen_strength);
 
     HMODULE loader_mod_ = nullptr;
     PFN_xrGetInstanceProcAddr pfn_get_proc_ = nullptr;
@@ -120,6 +125,7 @@ private:
     ID3D11RasterizerState* blit_rs_ = nullptr;
     ID3D11DepthStencilState* blit_dss_ = nullptr;
     ID3D11BlendState* blit_bs_ = nullptr;
+    ID3D11Buffer* blit_cb_ = nullptr;
 
     ID3D11Texture2D* copy_tex_ = nullptr;
     ID3D11ShaderResourceView* copy_srv_ = nullptr;

@@ -52,6 +52,12 @@ struct OffsetTable {
     std::uint32_t helmet_placement_rva;
     std::uint32_t actor_set_world_matrix_rva;
     std::uint32_t rider_helmet_actor;
+
+    // PlayAll DX11 VideoDevice resolution & device reset (for native VR per-eye render resolution)
+    std::uint32_t get_window_client_size_rva;
+    std::uint32_t dx11_device_reset_window_rva;
+    std::uint32_t get_video_device_rva;
+    std::uint32_t dx11_set_device_reset_needed_rva;
 };
 
 struct BuildProfile {
@@ -65,30 +71,34 @@ inline constexpr BuildProfile kSteamProfile_20241212 = {
     "steam-win64-20241212",
     { 0x675B5155u, 0x01E78000u, 0x00000000u },
     {
-        /* renderer_do_update_rva     */ 0x0086F6C0u,
-        /* init_from_camera_rva       */ 0x00C6BE40u,
-        /* set_view_projection_rva    */ 0x00C65800u,
-        /* rebuild_frustum_rva        */ 0x00C6C440u,
-        /* renderer_split_mode        */ 0xC90u,
-        /* renderer_main_view         */ 0x30u,
-        /* renderer_main_camera       */ 0xE50u,
-        /* view_eye                   */ 0x00u,
-        /* view_culling_eye           */ 0x0Cu,
-        /* view_transform             */ 0x18u,
-        /* transform_projection       */ 0xC0u,
-        /* lock_culling_query_rva     */ 0x01C4F308u,
-        /* camera_node_index          */ 0x50u,
-        /* camera_fov                 */ 0x98u,
-        /* node_transforms_ptr_rva    */ 0x01C07528u,
-        /* node_transform_stride      */ 0x30u,
-        /* game_engine_ptr_rva        */ 0x01C5A260u,
-        /* engine_player_count        */ 0x3ECu,
-        /* engine_players             */ 0x3F0u,
-        /* player_camera              */ 0x18u,
-        /* ktu_camera_graphics_camera */ 0x10u,
-        /* helmet_placement_rva       */ 0x005A3B30u,
-        /* actor_set_world_matrix_rva */ 0x006587C0u,
-        /* rider_helmet_actor         */ 0x1010u,
+        /* renderer_do_update_rva           */ 0x0086F6C0u,
+        /* init_from_camera_rva             */ 0x00C6BE40u,
+        /* set_view_projection_rva          */ 0x00C65800u,
+        /* rebuild_frustum_rva              */ 0x00C6C440u,
+        /* renderer_split_mode              */ 0xC90u,
+        /* renderer_main_view               */ 0x30u,
+        /* renderer_main_camera             */ 0xE50u,
+        /* view_eye                         */ 0x00u,
+        /* view_culling_eye                 */ 0x0Cu,
+        /* view_transform                   */ 0x18u,
+        /* transform_projection             */ 0xC0u,
+        /* lock_culling_query_rva           */ 0x01C4F308u,
+        /* camera_node_index                */ 0x50u,
+        /* camera_fov                       */ 0x98u,
+        /* node_transforms_ptr_rva          */ 0x01C07528u,
+        /* node_transform_stride            */ 0x30u,
+        /* game_engine_ptr_rva              */ 0x01C5A260u,
+        /* engine_player_count              */ 0x3ECu,
+        /* engine_players                   */ 0x3F0u,
+        /* player_camera                    */ 0x18u,
+        /* ktu_camera_graphics_camera       */ 0x10u,
+        /* helmet_placement_rva             */ 0x005A3B30u,
+        /* actor_set_world_matrix_rva       */ 0x006587C0u,
+        /* rider_helmet_actor               */ 0x1010u,
+        /* get_window_client_size_rva       */ 0x00CB6CB0u,
+        /* dx11_device_reset_window_rva     */ 0x00CCBA20u,
+        /* get_video_device_rva             */ 0x00C6AD30u,
+        /* dx11_set_device_reset_needed_rva */ 0x00CCE420u,
     },
 };
 

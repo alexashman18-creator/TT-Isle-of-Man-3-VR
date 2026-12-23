@@ -30,8 +30,153 @@ VSOut main(uint id : SV_VertexID) {
 constexpr const char* kBlitPsHlsl = R"(
 Texture2D srcTex : register(t0);
 SamplerState srcSamp : register(s0);
+
+cbuffer BlitParams : register(b0) {
+    float2 texelSize;
+    float sharpen;
+    float fxaaEnabled;
+};
+
+float3 ToPerceptual(float3 c) {
+    return sqrt(max(c, 0.0));
+}
+
+float3 ToLinear(float3 c) {
+    c = saturate(c);
+    return c * c;
+}
+
+float Luma(float3 p) {
+    return dot(p, float3(0.299, 0.587, 0.114));
+}
+
+float3 SamplePerceptual(float2 uv) {
+    return ToPerceptual(srcTex.SampleLevel(srcSamp, uv, 0).rgb);
+}
+
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    return srcTex.Sample(srcSamp, uv);
+    if (fxaaEnabled < 0.5 && sharpen <= 0.001) {
+        return srcTex.Sample(srcSamp, uv);
+    }
+
+    float3 pM = SamplePerceptual(uv);
+    float3 pN = SamplePerceptual(uv + float2(0.0, -texelSize.y));
+    float3 pS = SamplePerceptual(uv + float2(0.0,  texelSize.y));
+    float3 pW = SamplePerceptual(uv + float2(-texelSize.x, 0.0));
+    float3 pE = SamplePerceptual(uv + float2( texelSize.x, 0.0));
+
+    float3 center = pM;
+
+    if (fxaaEnabled > 0.5) {
+        float lM = Luma(pM);
+        float lN = Luma(pN);
+        float lS = Luma(pS);
+        float lW = Luma(pW);
+        float lE = Luma(pE);
+
+        float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+        float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+        float lRange = lMax - lMin;
+
+        if (lRange >= max(0.0312, lMax * 0.125)) {
+            float lNW = Luma(SamplePerceptual(uv + float2(-texelSize.x, -texelSize.y)));
+            float lNE = Luma(SamplePerceptual(uv + float2( texelSize.x, -texelSize.y)));
+            float lSW = Luma(SamplePerceptual(uv + float2(-texelSize.x,  texelSize.y)));
+            float lSE = Luma(SamplePerceptual(uv + float2( texelSize.x,  texelSize.y)));
+
+            float lNS = lN + lS;
+            float lWE = lW + lE;
+            float lNWSW = lNW + lSW;
+            float lNESE = lNE + lSE;
+            float lNWNE = lNW + lNE;
+            float lSWSE = lSW + lSE;
+
+            float edgeH = abs(-2.0 * lW + lNWSW) + abs(-2.0 * lM + lNS) * 2.0 + abs(-2.0 * lE + lNESE);
+            float edgeV = abs(-2.0 * lN + lNWNE) + abs(-2.0 * lM + lWE) * 2.0 + abs(-2.0 * lS + lSWSE);
+            bool isHoriz = (edgeH >= edgeV);
+
+            float l1 = isHoriz ? lN : lW;
+            float l2 = isHoriz ? lS : lE;
+            float g1 = abs(l1 - lM);
+            float g2 = abs(l2 - lM);
+            bool is1Steepest = (g1 >= g2);
+            float gScaled = 0.25 * max(g1, g2);
+
+            float stepLen = isHoriz ? texelSize.y : texelSize.x;
+            float lLocalAvg = 0.0;
+            if (is1Steepest) {
+                stepLen = -stepLen;
+                lLocalAvg = 0.5 * (l1 + lM);
+            } else {
+                lLocalAvg = 0.5 * (l2 + lM);
+            }
+
+            float2 curUv = uv;
+            if (isHoriz) curUv.y += stepLen * 0.5;
+            else         curUv.x += stepLen * 0.5;
+
+            float2 off = isHoriz ? float2(texelSize.x, 0.0) : float2(0.0, texelSize.y);
+            float2 uv1 = curUv - off;
+            float2 uv2 = curUv + off;
+
+            float lEnd1 = Luma(SamplePerceptual(uv1)) - lLocalAvg;
+            float lEnd2 = Luma(SamplePerceptual(uv2)) - lLocalAvg;
+            bool reached1 = abs(lEnd1) >= gScaled;
+            bool reached2 = abs(lEnd2) >= gScaled;
+
+            const float steps[4] = { 1.5, 2.0, 2.0, 4.0 };
+            [unroll]
+            for (int i = 0; i < 4; ++i) {
+                if (!reached1) {
+                    uv1 -= off * steps[i];
+                    lEnd1 = Luma(SamplePerceptual(uv1)) - lLocalAvg;
+                    reached1 = abs(lEnd1) >= gScaled;
+                }
+                if (!reached2) {
+                    uv2 += off * steps[i];
+                    lEnd2 = Luma(SamplePerceptual(uv2)) - lLocalAvg;
+                    reached2 = abs(lEnd2) >= gScaled;
+                }
+            }
+
+            float d1 = isHoriz ? (uv.x - uv1.x) : (uv.y - uv1.y);
+            float d2 = isHoriz ? (uv2.x - uv.x) : (uv2.y - uv.y);
+            bool isDir1 = (d1 < d2);
+            float dFinal = min(d1, d2);
+            float edgeThickness = max(d1 + d2, 1e-5);
+            float pixelOffset = -dFinal / edgeThickness + 0.5;
+
+            bool isLumaCenterSmaller = (lM < lLocalAvg);
+            bool correctVar = ((isDir1 ? lEnd1 : lEnd2) < 0.0) != isLumaCenterSmaller;
+            float finalOffset = correctVar ? pixelOffset : 0.0;
+
+            float lAvg = (1.0 / 12.0) * (2.0 * (lNS + lWE) + lNWSW + lNESE);
+            float subpix1 = clamp(abs(lAvg - lM) / lRange, 0.0, 1.0);
+            float subpix2 = (-2.0 * subpix1 + 3.0) * subpix1 * subpix1;
+            float subpixOff = subpix2 * subpix2 * 0.65;
+            finalOffset = max(finalOffset, subpixOff);
+
+            float2 finalUv = uv;
+            if (isHoriz) finalUv.y += finalOffset * stepLen;
+            else         finalUv.x += finalOffset * stepLen;
+
+            center = SamplePerceptual(finalUv);
+        }
+    }
+
+    if (sharpen > 0.001) {
+        // AMD FidelityFX CAS (Contrast Adaptive Sharpening) in perceptual space
+        float3 mn = min(min(min(pN, pS), min(pE, pW)), center);
+        float3 mx = max(max(max(pN, pS), max(pE, pW)), center);
+        float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-5));
+        amp = sqrt(amp);
+        float peak = -1.0 / lerp(8.0, 5.0, saturate(sharpen));
+        float3 w = amp * peak;
+        float3 rcpW = 1.0 / (1.0 + 4.0 * w);
+        center = saturate((center + (pN + pS + pE + pW) * w) * rcpW);
+    }
+
+    return float4(ToLinear(center), 1.0);
 }
 )";
 
@@ -185,7 +330,13 @@ bool OpenXrD3D11::CreateBlitPipeline() {
     bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
     device_->CreateBlendState(&bd, &blit_bs_);
 
-    return blit_vs_ && blit_ps_ && blit_sampler_ && blit_rs_ && blit_dss_ && blit_bs_;
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = 16;
+    cbd.Usage = D3D11_USAGE_DEFAULT;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    device_->CreateBuffer(&cbd, nullptr, &blit_cb_);
+
+    return blit_vs_ && blit_ps_ && blit_sampler_ && blit_rs_ && blit_dss_ && blit_bs_ && blit_cb_;
 }
 
 bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, ID3D11DeviceContext* context) {
@@ -470,7 +621,8 @@ bool OpenXrD3D11::EnsureStagingCopy(ID3D11Texture2D* backbuffer) {
     return true;
 }
 
-bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv, uint32_t w, uint32_t h) {
+bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv,
+                                   uint32_t w, uint32_t h, bool fxaa_enabled, float sharpen_strength) {
     if (!EnsureStagingCopy(src_tex)) return false;
     context_->CopyResource(copy_tex_, src_tex);
 
@@ -496,8 +648,10 @@ bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetV
 
     ID3D11ShaderResourceView* prev_srv = nullptr;
     ID3D11SamplerState* prev_samp = nullptr;
+    ID3D11Buffer* prev_cb = nullptr;
     context_->PSGetShaderResources(0, 1, &prev_srv);
     context_->PSGetSamplers(0, 1, &prev_samp);
+    context_->PSGetConstantBuffers(0, 1, &prev_cb);
 
     ID3D11RasterizerState* prev_rs = nullptr;
     ID3D11DepthStencilState* prev_dss = nullptr;
@@ -528,7 +682,21 @@ bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetV
     context_->GSSetShader(nullptr, nullptr, 0);
     context_->HSSetShader(nullptr, nullptr, 0);
     context_->DSSetShader(nullptr, nullptr, 0);
+    struct BlitParams {
+        float texel_x;
+        float texel_y;
+        float sharpen;
+        float fxaa;
+    } params{
+        copy_w_ > 0 ? (1.0f / static_cast<float>(copy_w_)) : (1.0f / 2560.0f),
+        copy_h_ > 0 ? (1.0f / static_cast<float>(copy_h_)) : (1.0f / 1440.0f),
+        sharpen_strength,
+        fxaa_enabled ? 1.0f : 0.0f,
+    };
+    context_->UpdateSubresource(blit_cb_, 0, nullptr, &params, 0, 0);
+
     context_->PSSetShader(blit_ps_, nullptr, 0);
+    context_->PSSetConstantBuffers(0, 1, &blit_cb_);
     context_->PSSetShaderResources(0, 1, &copy_srv_);
     context_->PSSetSamplers(0, 1, &blit_sampler_);
     context_->Draw(3, 0);
@@ -550,6 +718,7 @@ bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetV
     context_->HSSetShader(prev_hs, nullptr, 0);
     context_->DSSetShader(prev_ds, nullptr, 0);
     context_->PSSetShader(prev_ps, nullptr, 0);
+    context_->PSSetConstantBuffers(0, 1, &prev_cb);
     context_->PSSetShaderResources(0, 1, &prev_srv);
     context_->PSSetSamplers(0, 1, &prev_samp);
 
@@ -560,6 +729,7 @@ bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetV
     SafeRelease(prev_gs);
     SafeRelease(prev_hs);
     SafeRelease(prev_ds);
+    SafeRelease(prev_cb);
     SafeRelease(prev_srv);
     SafeRelease(prev_samp);
     SafeRelease(prev_rs);
@@ -572,7 +742,9 @@ bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetV
 bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                                        int eye_index,
                                        const EyePoseState& rendered_eye,
-                                       bool use_cinema_quad) {
+                                       bool use_cinema_quad,
+                                       bool fxaa_enabled,
+                                       float sharpen_strength) {
     if (!initialized_ || !session_running_ || !backbuffer) return false;
     eye_index = (eye_index == 1) ? 1 : 0;
 
@@ -616,7 +788,8 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                 XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                 wi.timeout = XR_INFINITE_DURATION;
                 if (XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[0].handle, &wi))) {
-                    BlitTextureToRtv(backbuffer, eyes_[0].rtvs[img_idx], rec_width_, rec_height_);
+                    const float menu_sharpen = (sharpen_strength > 0.25f) ? 0.25f : sharpen_strength;
+                    BlitTextureToRtv(backbuffer, eyes_[0].rtvs[img_idx], rec_width_, rec_height_, false, menu_sharpen);
                 }
                 XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 pfn_release_sc_image_(eyes_[0].handle, &ri);
@@ -636,8 +809,14 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                 quad_layer.subImage.imageArrayIndex = 0;
                 quad_layer.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
                 quad_layer.pose.position = {0.0f, 0.0f, -2.0f};
-                quad_layer.size.width = 2.4f;
-                quad_layer.size.height = 2.4f / aspect;
+                float qw = 2.4f;
+                float qh = qw / aspect;
+                if (qh > 1.80f) {
+                    qh = 1.80f;
+                    qw = qh * aspect;
+                }
+                quad_layer.size.width = qw;
+                quad_layer.size.height = qh;
                 layer_ptr = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad_layer);
             }
         } else {
@@ -653,7 +832,8 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                     wi.timeout = XR_INFINITE_DURATION;
                     if (XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[e].handle, &wi))) {
-                        BlitTextureToRtv(backbuffer, eyes_[e].rtvs[img_idx], rec_width_, rec_height_);
+                        BlitTextureToRtv(backbuffer, eyes_[e].rtvs[img_idx], rec_width_, rec_height_,
+                                         fxaa_enabled, sharpen_strength);
                     }
                     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                     pfn_release_sc_image_(eyes_[e].handle, &ri);
@@ -712,6 +892,7 @@ void OpenXrD3D11::Shutdown() {
     SafeRelease(blit_rs_);
     SafeRelease(blit_dss_);
     SafeRelease(blit_bs_);
+    SafeRelease(blit_cb_);
 
     for (int e = 0; e < 2; ++e) {
         for (auto*& rtv : eyes_[e].rtvs) SafeRelease(rtv);

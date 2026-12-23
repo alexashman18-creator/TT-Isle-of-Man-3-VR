@@ -2,6 +2,7 @@
 #include "vr/vr_config.h"
 
 #include <windows.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -30,6 +31,17 @@ constexpr const char* kDefaultVrIni =
     "CarryHelmet=1\n"
     "; 1 = force SyncInterval=0 on desktop Present while VR is active\n"
     "DisableGameVSync=1\n"
+    "; 1 = render TT3 natively at OpenXR per-eye resolution (Borderless/Windowed mode)\n"
+    "ForceVrResolution=1\n"
+    "; Multiplier on headset recommended per-eye resolution (1.0 = 1:1 native, e.g. 2688x2880; 0.85 for higher FPS; 1.15 for supersampling)\n"
+    "RenderScale=1.0\n"
+    "; Optional explicit render width/height in pixels (0 = auto from OpenXR recommended size * RenderScale)\n"
+    "RenderWidth=0\n"
+    "RenderHeight=0\n"
+    "; 1 = single-pass AFR-safe FXAA in the VR blit shader (0 = off; set 0 if using in-game FXAA)\n"
+    "FXAA=1\n"
+    "; AMD FidelityFX CAS contrast-adaptive sharpening strength (0.0 = off, 0.5-0.8 = crisp VR)\n"
+    "Sharpen=0.60\n"
     "; Virtual-Key code for recenter (0x79 = F10, 0x24 = Home)\n"
     "RecenterKeyVK=0x79\n"
     "; Virtual-Key code for VR camera tracking toggle (0x7A = F11)\n"
@@ -73,6 +85,14 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.override_projection = GetPrivateProfileIntW(L"VR", L"OverrideProjection", 1, ini_path.c_str()) != 0;
     c.carry_helmet = GetPrivateProfileIntW(L"VR", L"CarryHelmet", 1, ini_path.c_str()) != 0;
     c.disable_game_vsync = GetPrivateProfileIntW(L"VR", L"DisableGameVSync", 1, ini_path.c_str()) != 0;
+
+    c.force_vr_resolution = GetPrivateProfileIntW(L"VR", L"ForceVrResolution", 1, ini_path.c_str()) != 0;
+    c.render_scale = std::clamp(ReadFloat(L"VR", L"RenderScale", 1.0f, ini_path.c_str()), 0.50f, 1.50f);
+    c.render_width = ReadIntHexOrDec(L"VR", L"RenderWidth", 0, ini_path.c_str());
+    c.render_height = ReadIntHexOrDec(L"VR", L"RenderHeight", 0, ini_path.c_str());
+    c.fxaa_enabled = GetPrivateProfileIntW(L"VR", L"FXAA", 1, ini_path.c_str()) != 0;
+    c.sharpen_strength = std::clamp(ReadFloat(L"VR", L"Sharpen", 0.60f, ini_path.c_str()), 0.0f, 1.0f);
+
     c.recenter_key_vk = ReadIntHexOrDec(L"VR", L"RecenterKeyVK", 0x79, ini_path.c_str());
     c.tracking_toggle_key_vk = ReadIntHexOrDec(L"VR", L"TrackingToggleKeyVK", 0x7A, ini_path.c_str());
     c.projection_toggle_key_vk = ReadIntHexOrDec(L"VR", L"ProjectionToggleKeyVK", 0x78, ini_path.c_str());
