@@ -7,7 +7,8 @@ namespace tt3_vr {
 
 struct VrConfig {
     bool enabled = true;
-    int render_mode = 0;            // 0 = AFR
+    int render_mode = 0;            // legacy (0 = AFR)
+    int stereo_mode = 1;            // 0 = AFR (alternate-frame), 1 = Dual (same-frame stereo)
     bool auto_switch_vr = true;     // Start in 2D Cinema Quad; auto-enter Stereo VR when riding
     float world_scale = 1.0f;       // Overall head tracking translation scale
     float ipd_scale = 1.25f;        // Stereo depth multiplier on eye separation (1.0 = natural, >1.0 = deeper 3D)
@@ -18,17 +19,17 @@ struct VrConfig {
     float seat_offset_right = 0.0f;     // Metres right (+ = right)
     bool override_projection = true;
     bool allow_projection_toggle = false;  // debug: let F9 turn the OpenXR projection off
-    bool auto_switch_menu_blocks_vr = false; // treat GetCurrentMenu()!=0 as "not riding"
-    int auto_switch_signal = 0;  // 0=level (IsMainMenu), 1=hfsm (game-flow state), 2=both
+    bool auto_switch_menu_blocks_vr = true; // treat KTUGuiManager::IsMenuOpen() (GetCurrentMenu()!=0) as "not riding"
+    int auto_switch_signal = 2;  // 0=level (IsMainMenu), 1=hfsm (game-flow state), 2=both
     bool carry_helmet = true;
     bool disable_game_vsync = true;
 
     // Resolution & image clarity (VR sharpness)
     bool force_vr_resolution = true;
-    float render_scale = 0.75f;
+    float render_scale = 1.0f;
     int render_width = 0;
     int render_height = 0;
-    bool fxaa_enabled = true;
+    bool fxaa_enabled = false;
     float sharpen_strength = 0.60f;
 
     // Hotkeys
@@ -65,8 +66,10 @@ struct VrConfig {
     float lean_lateral_weight = 0.50f;   // Lateral head shift contribution (0.0 = roll only)
 
     bool handlebar_mode_enabled = false;
-    float handlebar_deadzone_deg = 2.0f;
-    float handlebar_range_deg = 30.0f;   // Degrees of handlebar turn for full lock
+    float handlebar_deadzone_deg = 0.8f; // Smaller deadzone for precise center feel
+    float handlebar_range_deg = 25.0f;   // Degrees of handlebar roll for full lock
+    float handlebar_curve = 1.35f;       // 1.0 = linear, >1.0 = expo (finer center control)
+    float handlebar_smoothing = 0.08f;   // 0.0 = raw/zero lag, 0.0..0.5 = light jitter filter
     bool handlebar_twist_throttle = false;
     float handlebar_twist_range_deg = 45.0f;
     bool steering_override_stick = false; // 0 = blend with left stick; 1 = override when active

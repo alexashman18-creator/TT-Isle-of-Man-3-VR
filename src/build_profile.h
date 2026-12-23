@@ -67,6 +67,11 @@ struct OffsetTable {
     std::uint32_t engine_loading_screen;        // GameEngine::GetLoadingScreen (+0x190)
     std::uint32_t loading_screen_active;        // LoadingScreen active flag (+0x28)
     std::uint32_t engine_app_paused;            // GameEngine::IsApplicationPaused (+0x1BE)
+
+    // Same-frame dual-eye stereo rendering (DeferredRenderLoop::Render + RenderLayer::FlushRenderPass)
+    std::uint32_t deferred_render_loop_render_rva;
+    std::uint32_t render_layer_ptr_rva;
+    std::uint32_t render_layer_flush_rva;
 };
 
 struct BuildProfile {
@@ -115,6 +120,9 @@ inline constexpr BuildProfile kSteamProfile_20241212 = {
         /* engine_loading_screen            */ 0x190u,
         /* loading_screen_active            */ 0x28u,
         /* engine_app_paused                */ 0x1BEu,
+        /* deferred_render_loop_render_rva  */ 0x00B8EF00u,
+        /* render_layer_ptr_rva             */ 0x01C4A108u,
+        /* render_layer_flush_rva           */ 0x00C25A90u,
     },
 };
 

@@ -20,7 +20,7 @@ struct VrMenuActions {
 class VrMenu {
 public:
     static constexpr uint32_t kWidth = 768;
-    static constexpr uint32_t kHeight = 576;
+    static constexpr uint32_t kHeight = 656;
 
     VrMenu();
 

@@ -86,6 +86,20 @@ public:
                               uint32_t overlay_h = 0,
                               const XrPosef* overlay_pose = nullptr);
 
+    // Same-frame dual-eye stereo: captures Eye 0 (Left) backbuffer into a persistent GPU texture
+    // between Pass 0 and Pass 1, then submits both Left and Right eyes in one xrEndFrame.
+    bool CaptureLeftEye(ID3D11Texture2D* backbuffer);
+    bool SubmitDualEyesAndEndFrame(ID3D11Texture2D* right_backbuffer,
+                                   const EyePoseState& left_pose,
+                                   const EyePoseState& right_pose,
+                                   bool fxaa_enabled = false,
+                                   float sharpen_strength = 0.0f,
+                                   const uint32_t* overlay_rgba = nullptr,
+                                   uint32_t overlay_w = 0,
+                                   uint32_t overlay_h = 0,
+                                   const XrPosef* overlay_pose = nullptr);
+    void RecordDualCpuTimings(double eye0_ms, double eye1_ms);
+
     // Latest predicted poses/FOVs for the next game frame.
     bool GetLatestViews(EyePoseState out_views[2]) const;
 
@@ -112,8 +126,26 @@ private:
     void ApplyPendingHaptics();
     bool EnsureOverlaySwapchain(uint32_t w, uint32_t h);
     bool EnsureStagingCopy(ID3D11Texture2D* backbuffer);
+    bool EnsureLeftEyeCopy(ID3D11Texture2D* backbuffer);
+    bool EnsurePerfQueries();
+    void ReleasePerfQueries();
+    bool BlitSrvToRtv(ID3D11ShaderResourceView* src_srv, uint32_t src_w, uint32_t src_h,
+                      ID3D11RenderTargetView* dst_rtv, uint32_t dst_w, uint32_t dst_h,
+                      bool fxaa_enabled, float sharpen_strength);
     bool BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv,
                           uint32_t w, uint32_t h, bool fxaa_enabled, float sharpen_strength);
+    bool SubmitFrameInternal(ID3D11Texture2D* backbuffer,
+                             bool dual_eye,
+                             int eye_index,
+                             const EyePoseState& left_or_single_pose,
+                             const EyePoseState& right_pose,
+                             bool use_cinema_quad,
+                             bool fxaa_enabled,
+                             float sharpen_strength,
+                             const uint32_t* overlay_rgba,
+                             uint32_t overlay_w,
+                             uint32_t overlay_h,
+                             const XrPosef* overlay_pose);
 
     HMODULE loader_mod_ = nullptr;
     PFN_xrGetInstanceProcAddr pfn_get_proc_ = nullptr;
@@ -237,6 +269,7 @@ private:
     ID3D11VertexShader* blit_vs_ = nullptr;
     ID3D11PixelShader* blit_ps_ = nullptr;
     ID3D11SamplerState* blit_sampler_ = nullptr;
+    ID3D11SamplerState* blit_point_sampler_ = nullptr;
     ID3D11RasterizerState* blit_rs_ = nullptr;
     ID3D11DepthStencilState* blit_dss_ = nullptr;
     ID3D11BlendState* blit_bs_ = nullptr;
@@ -247,6 +280,30 @@ private:
     uint32_t copy_w_ = 0;
     uint32_t copy_h_ = 0;
     DXGI_FORMAT copy_fmt_ = DXGI_FORMAT_UNKNOWN;
+
+    // Persistent Left-Eye capture texture for same-frame dual-eye stereo
+    ID3D11Texture2D* left_eye_tex_ = nullptr;
+    ID3D11ShaderResourceView* left_eye_srv_ = nullptr;
+    uint32_t left_eye_w_ = 0;
+    uint32_t left_eye_h_ = 0;
+    DXGI_FORMAT left_eye_fmt_ = DXGI_FORMAT_UNKNOWN;
+
+    // Non-blocking D3D11 GPU timestamp query ring for [perf] diagnostics
+    static constexpr int kPerfQueryCount = 4;
+    struct PerfQuerySlot {
+        ID3D11Query* disjoint = nullptr;
+        ID3D11Query* ts_frame_start = nullptr;
+        ID3D11Query* ts_blit_start = nullptr;
+        ID3D11Query* ts_blit_end = nullptr;
+        bool active = false;
+        bool completed = false;
+    };
+    PerfQuerySlot perf_q_[kPerfQueryCount]{};
+    bool perf_queries_ready_ = false;
+    int perf_q_cur_ = 0;
+    double last_eye0_cpu_ms_ = 0.0;
+    double last_eye1_cpu_ms_ = 0.0;
+    bool has_dual_cpu_ms_ = false;
 };
 
 }  // namespace tt3_vr

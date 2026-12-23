@@ -315,6 +315,10 @@ bool OpenXrD3D11::CreateBlitPipeline() {
     sd.MaxLOD = D3D11_FLOAT32_MAX;
     device_->CreateSamplerState(&sd, &blit_sampler_);
 
+    D3D11_SAMPLER_DESC psd = sd;
+    psd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    device_->CreateSamplerState(&psd, &blit_point_sampler_);
+
     D3D11_RASTERIZER_DESC rd{};
     rd.FillMode = D3D11_FILL_SOLID;
     rd.CullMode = D3D11_CULL_NONE;
@@ -337,7 +341,7 @@ bool OpenXrD3D11::CreateBlitPipeline() {
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     device_->CreateBuffer(&cbd, nullptr, &blit_cb_);
 
-    return blit_vs_ && blit_ps_ && blit_sampler_ && blit_rs_ && blit_dss_ && blit_bs_ && blit_cb_;
+    return blit_vs_ && blit_ps_ && blit_sampler_ && blit_point_sampler_ && blit_rs_ && blit_dss_ && blit_bs_ && blit_cb_;
 }
 
 
@@ -785,10 +789,112 @@ bool OpenXrD3D11::EnsureStagingCopy(ID3D11Texture2D* backbuffer) {
     return true;
 }
 
+bool OpenXrD3D11::EnsureLeftEyeCopy(ID3D11Texture2D* backbuffer) {
+    if (!device_ || !backbuffer) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    backbuffer->GetDesc(&desc);
+    const DXGI_FORMAT typeless = ToTypelessCopyFormat(desc.Format);
+    const DXGI_FORMAT srv_fmt = ToSrvFormat(desc.Format, IsSrgbFormat(static_cast<DXGI_FORMAT>(swapchain_format_)));
+    if (left_eye_tex_ && left_eye_srv_ && left_eye_w_ == desc.Width && left_eye_h_ == desc.Height
+        && left_eye_fmt_ == typeless) {
+        return true;
+    }
+
+    SafeRelease(left_eye_srv_);
+    SafeRelease(left_eye_tex_);
+
+    D3D11_TEXTURE2D_DESC cdesc{};
+    cdesc.Width = desc.Width;
+    cdesc.Height = desc.Height;
+    cdesc.MipLevels = 1;
+    cdesc.ArraySize = 1;
+    cdesc.Format = typeless;
+    cdesc.SampleDesc.Count = 1;
+    cdesc.Usage = D3D11_USAGE_DEFAULT;
+    cdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    if (FAILED(device_->CreateTexture2D(&cdesc, nullptr, &left_eye_tex_))) {
+        Log::Line("[openxr] ERROR: CreateTexture2D(left_eye_tex_) failed (%ux%u fmt=%u)",
+                  desc.Width, desc.Height, static_cast<unsigned>(typeless));
+        return false;
+    }
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+    srvd.Format = srv_fmt;
+    srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srvd.Texture2D.MipLevels = 1;
+    if (FAILED(device_->CreateShaderResourceView(left_eye_tex_, &srvd, &left_eye_srv_))) {
+        SafeRelease(left_eye_tex_);
+        return false;
+    }
+
+    left_eye_w_ = desc.Width;
+    left_eye_h_ = desc.Height;
+    left_eye_fmt_ = typeless;
+    Log::Line("[openxr] Left-eye capture texture ready: %ux%u fmt=%u (SRV=%u)",
+              left_eye_w_, left_eye_h_, static_cast<unsigned>(typeless), static_cast<unsigned>(srv_fmt));
+    return true;
+}
+
+bool OpenXrD3D11::CaptureLeftEye(ID3D11Texture2D* backbuffer) {
+    if (!initialized_ || !session_running_ || !context_ || !backbuffer) return false;
+    if (!EnsureLeftEyeCopy(backbuffer)) return false;
+    context_->CopyResource(left_eye_tex_, backbuffer);
+    return true;
+}
+
+bool OpenXrD3D11::EnsurePerfQueries() {
+    if (perf_queries_ready_) return true;
+    if (!device_) return false;
+    D3D11_QUERY_DESC qd_disjoint{};
+    qd_disjoint.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+    D3D11_QUERY_DESC qd_ts{};
+    qd_ts.Query = D3D11_QUERY_TIMESTAMP;
+    for (int i = 0; i < kPerfQueryCount; ++i) {
+        if (FAILED(device_->CreateQuery(&qd_disjoint, &perf_q_[i].disjoint))
+            || FAILED(device_->CreateQuery(&qd_ts, &perf_q_[i].ts_frame_start))
+            || FAILED(device_->CreateQuery(&qd_ts, &perf_q_[i].ts_blit_start))
+            || FAILED(device_->CreateQuery(&qd_ts, &perf_q_[i].ts_blit_end))) {
+            ReleasePerfQueries();
+            return false;
+        }
+        perf_q_[i].active = false;
+        perf_q_[i].completed = false;
+    }
+    perf_q_cur_ = 0;
+    perf_queries_ready_ = true;
+    return true;
+}
+
+void OpenXrD3D11::ReleasePerfQueries() {
+    for (int i = 0; i < kPerfQueryCount; ++i) {
+        SafeRelease(perf_q_[i].disjoint);
+        SafeRelease(perf_q_[i].ts_frame_start);
+        SafeRelease(perf_q_[i].ts_blit_start);
+        SafeRelease(perf_q_[i].ts_blit_end);
+        perf_q_[i].active = false;
+        perf_q_[i].completed = false;
+    }
+    perf_queries_ready_ = false;
+}
+
+void OpenXrD3D11::RecordDualCpuTimings(double eye0_ms, double eye1_ms) {
+    last_eye0_cpu_ms_ = eye0_ms;
+    last_eye1_cpu_ms_ = eye1_ms;
+    has_dual_cpu_ms_ = true;
+}
+
 bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv,
                                    uint32_t w, uint32_t h, bool fxaa_enabled, float sharpen_strength) {
     if (!EnsureStagingCopy(src_tex)) return false;
     context_->CopyResource(copy_tex_, src_tex);
+    return BlitSrvToRtv(copy_srv_, copy_w_, copy_h_, dst_rtv, w, h, fxaa_enabled, sharpen_strength);
+}
+
+bool OpenXrD3D11::BlitSrvToRtv(ID3D11ShaderResourceView* src_srv, uint32_t src_w, uint32_t src_h,
+                               ID3D11RenderTargetView* dst_rtv, uint32_t w, uint32_t h,
+                               bool fxaa_enabled, float sharpen_strength) {
+    if (!src_srv || !dst_rtv) return false;
 
     // Save D3D11 immediate context state so TT3 and ReShade remain untouched.
     ID3D11RenderTargetView* prev_rtv = nullptr;
@@ -852,17 +958,21 @@ bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetV
         float sharpen;
         float fxaa;
     } params{
-        copy_w_ > 0 ? (1.0f / static_cast<float>(copy_w_)) : (1.0f / 2560.0f),
-        copy_h_ > 0 ? (1.0f / static_cast<float>(copy_h_)) : (1.0f / 1440.0f),
+        src_w > 0 ? (1.0f / static_cast<float>(src_w)) : (1.0f / 2560.0f),
+        src_h > 0 ? (1.0f / static_cast<float>(src_h)) : (1.0f / 1440.0f),
         sharpen_strength,
         fxaa_enabled ? 1.0f : 0.0f,
     };
     context_->UpdateSubresource(blit_cb_, 0, nullptr, &params, 0, 0);
 
+    // Exact 1:1 point sampling when source matches swapchain size and FXAA is off (zero bilinear blur)
+    const bool exact_1to1 = (src_w == w && src_h == h && !fxaa_enabled);
+    ID3D11SamplerState* active_samp = (exact_1to1 && blit_point_sampler_) ? blit_point_sampler_ : blit_sampler_;
+
     context_->PSSetShader(blit_ps_, nullptr, 0);
     context_->PSSetConstantBuffers(0, 1, &blit_cb_);
-    context_->PSSetShaderResources(0, 1, &copy_srv_);
-    context_->PSSetSamplers(0, 1, &blit_sampler_);
+    context_->PSSetShaderResources(0, 1, &src_srv);
+    context_->PSSetSamplers(0, 1, &active_samp);
     context_->Draw(3, 0);
 
     // Unbind SRV before restoring
@@ -1186,8 +1296,49 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                                        uint32_t overlay_w,
                                        uint32_t overlay_h,
                                        const XrPosef* overlay_pose) {
+    EyePoseState dummy{};
+    return SubmitFrameInternal(backbuffer, false, eye_index, rendered_eye, dummy,
+                               use_cinema_quad, fxaa_enabled, sharpen_strength,
+                               overlay_rgba, overlay_w, overlay_h, overlay_pose);
+}
+
+bool OpenXrD3D11::SubmitDualEyesAndEndFrame(ID3D11Texture2D* right_backbuffer,
+                                            const EyePoseState& left_pose,
+                                            const EyePoseState& right_pose,
+                                            bool fxaa_enabled,
+                                            float sharpen_strength,
+                                            const uint32_t* overlay_rgba,
+                                            uint32_t overlay_w,
+                                            uint32_t overlay_h,
+                                            const XrPosef* overlay_pose) {
+    if (!left_eye_srv_) {
+        // Fallback to AFR if left-eye capture texture isn't ready
+        return SubmitFrameInternal(right_backbuffer, false, 1, right_pose, right_pose,
+                                   false, fxaa_enabled, sharpen_strength,
+                                   overlay_rgba, overlay_w, overlay_h, overlay_pose);
+    }
+    return SubmitFrameInternal(right_backbuffer, true, 1, left_pose, right_pose,
+                               false, fxaa_enabled, sharpen_strength,
+                               overlay_rgba, overlay_w, overlay_h, overlay_pose);
+}
+
+bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
+                                      bool dual_eye,
+                                      int eye_index,
+                                      const EyePoseState& left_or_single_pose,
+                                      const EyePoseState& right_pose,
+                                      bool use_cinema_quad,
+                                      bool fxaa_enabled,
+                                      float sharpen_strength,
+                                      const uint32_t* overlay_rgba,
+                                      uint32_t overlay_w,
+                                      uint32_t overlay_h,
+                                      const XrPosef* overlay_pose) {
     if (!initialized_ || !session_running_ || !backbuffer) return false;
     eye_index = (eye_index == 1) ? 1 : 0;
+
+    EnsurePerfQueries();
+    const bool cur_q_active = perf_queries_ready_ && perf_q_[perf_q_cur_].active;
 
     XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
     XrFrameState fs{XR_TYPE_FRAME_STATE};
@@ -1221,7 +1372,7 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
     // Sync Quest 3 Touch controller actions & haptics
     SyncActions(fs.predictedDisplayTime);
 
-    // Locate fresh views for the NEXT frame (and fallback if rendered_eye isn't valid yet).
+    // Locate fresh views for the NEXT frame (and fallback if rendered pose isn't valid yet).
     XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
     vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     vli.displayTime = fs.predictedDisplayTime;
@@ -1248,6 +1399,10 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
     };
     XrCompositionLayerQuad quad_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad menu_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+
+    if (cur_q_active) {
+        context_->End(perf_q_[perf_q_cur_].ts_blit_start);
+    }
 
     if (fs.shouldRender) {
         if (use_cinema_quad) {
@@ -1288,7 +1443,52 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                 quad_layer.size.height = qh;
                 layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad_layer);
             }
+        } else if (dual_eye && left_eye_srv_) {
+            // Same-frame dual-eye stereo: blit Left from persistent capture texture, Right from backbuffer
+            for (int e = 0; e < 2; ++e) {
+                uint32_t img_idx = 0;
+                XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+                if (XR_SUCCEEDED(pfn_acquire_sc_image_(eyes_[e].handle, &ai, &img_idx))) {
+                    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+                    wi.timeout = XR_INFINITE_DURATION;
+                    if (XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[e].handle, &wi))) {
+                        if (e == 0) {
+                            BlitSrvToRtv(left_eye_srv_, left_eye_w_, left_eye_h_,
+                                         eyes_[0].rtvs[img_idx], rec_width_, rec_height_,
+                                         fxaa_enabled, sharpen_strength);
+                        } else {
+                            BlitTextureToRtv(backbuffer, eyes_[1].rtvs[img_idx], rec_width_, rec_height_,
+                                             fxaa_enabled, sharpen_strength);
+                        }
+                    }
+                    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                    pfn_release_sc_image_(eyes_[e].handle, &ri);
+                    eyes_[e].has_submitted_once = true;
+                    const EyePoseState& ep = (e == 0) ? left_or_single_pose : right_pose;
+                    eyes_[e].submitted_pose = ep.valid ? ep : latest_views_[e];
+                }
+            }
+
+            if (eyes_[0].has_submitted_once && eyes_[1].has_submitted_once && latest_views_[0].valid) {
+                for (int e = 0; e < 2; ++e) {
+                    const EyePoseState& ep = eyes_[e].submitted_pose.valid ? eyes_[e].submitted_pose : latest_views_[e];
+                    proj_views[e].pose = ep.pose;
+                    proj_views[e].fov = ep.fov;
+                    proj_views[e].subImage.swapchain = eyes_[e].handle;
+                    proj_views[e].subImage.imageRect.offset = {0, 0};
+                    proj_views[e].subImage.imageRect.extent = {
+                        static_cast<int32_t>(rec_width_),
+                        static_cast<int32_t>(rec_height_),
+                    };
+                    proj_views[e].subImage.imageArrayIndex = 0;
+                }
+                proj_layer.space = local_space_;
+                proj_layer.viewCount = 2;
+                proj_layer.views = proj_views;
+                layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj_layer);
+            }
         } else {
+            // AFR fallback: one eye updated per game frame
             const int eyes_to_update[2] = {eye_index, 1 - eye_index};
             const int update_count = eyes_[1 - eye_index].has_submitted_once ? 1 : 2;
 
@@ -1306,8 +1506,8 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                     pfn_release_sc_image_(eyes_[e].handle, &ri);
                     eyes_[e].has_submitted_once = true;
-                    eyes_[e].submitted_pose = (e == eye_index && rendered_eye.valid)
-                                            ? rendered_eye
+                    eyes_[e].submitted_pose = (e == eye_index && left_or_single_pose.valid)
+                                            ? left_or_single_pose
                                             : latest_views_[e];
                 }
             }
@@ -1380,37 +1580,112 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
         }
     }
 
-    XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
-    QueryPerformanceCounter(&qt2);
-    {
-        // Frame pacing diagnostics: how long xrWaitFrame blocked vs the rest of the submit,
-        // and the runtime's display period. Logged every 2 s.
-        static double acc_wait = 0.0, acc_submit = 0.0, acc_period = 0.0;
-        static int acc_n = 0;
-        static ULONGLONG last_perf_log = 0;
-        const double to_ms = 1000.0 / static_cast<double>(qpf.QuadPart);
-        acc_wait += static_cast<double>(qt1.QuadPart - qt0.QuadPart) * to_ms;
-        acc_submit += static_cast<double>(qt2.QuadPart - qt1.QuadPart) * to_ms;
-        acc_period += static_cast<double>(fs.predictedDisplayPeriod) / 1.0e6;
-        ++acc_n;
-        const ULONGLONG now_tick = GetTickCount64();
-        if (last_perf_log == 0) last_perf_log = now_tick;
-        if (now_tick - last_perf_log >= 2000 && acc_n > 0) {
-            Log::Line("[perf] submits=%d (%.1f/s) avg xrWaitFrame=%.2f ms avg submit+blit=%.2f ms displayPeriod=%.2f ms (%.1f Hz) cinema=%d",
-                      acc_n, acc_n * 1000.0 / static_cast<double>(now_tick - last_perf_log),
-                      acc_wait / acc_n, acc_submit / acc_n, acc_period / acc_n,
-                      (acc_period > 0.0) ? 1000.0 * acc_n / acc_period : 0.0,
-                      use_cinema_quad ? 1 : 0);
-            acc_wait = acc_submit = acc_period = 0.0;
-            acc_n = 0;
-            last_perf_log = now_tick;
-        }
+    if (cur_q_active) {
+        context_->End(perf_q_[perf_q_cur_].ts_blit_end);
+        context_->End(perf_q_[perf_q_cur_].disjoint);
+        perf_q_[perf_q_cur_].active = false;
+        perf_q_[perf_q_cur_].completed = true;
     }
+
+    XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
     fei.displayTime = fs.predictedDisplayTime;
     fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     fei.layerCount = layer_count;
     fei.layers = (layer_count > 0) ? layers : nullptr;
     pfn_end_frame_(session_, &fei);
+    QueryPerformanceCounter(&qt2);
+
+    // Poll oldest completed GPU timestamp query (non-blocking) and start next frame's GPU query
+    double sampled_gpu_game_ms = -1.0;
+    double sampled_gpu_blit_ms = -1.0;
+    if (perf_queries_ready_) {
+        const int read_idx = (perf_q_cur_ + 1) % kPerfQueryCount;
+        if (perf_q_[read_idx].completed) {
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+            UINT64 t0 = 0, t1 = 0, t2 = 0;
+            if (context_->GetData(perf_q_[read_idx].disjoint, &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK
+                && context_->GetData(perf_q_[read_idx].ts_frame_start, &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK
+                && context_->GetData(perf_q_[read_idx].ts_blit_start, &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK
+                && context_->GetData(perf_q_[read_idx].ts_blit_end, &t2, sizeof(t2), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
+                perf_q_[read_idx].completed = false;
+                if (!dj.Disjoint && dj.Frequency > 0 && t1 >= t0 && t2 >= t1) {
+                    const double inv_freq_ms = 1000.0 / static_cast<double>(dj.Frequency);
+                    sampled_gpu_game_ms = static_cast<double>(t1 - t0) * inv_freq_ms;
+                    sampled_gpu_blit_ms = static_cast<double>(t2 - t1) * inv_freq_ms;
+                }
+            }
+        }
+        perf_q_cur_ = (perf_q_cur_ + 1) % kPerfQueryCount;
+        if (!perf_q_[perf_q_cur_].active) {
+            perf_q_[perf_q_cur_].completed = false;
+            context_->Begin(perf_q_[perf_q_cur_].disjoint);
+            context_->End(perf_q_[perf_q_cur_].ts_frame_start);
+            perf_q_[perf_q_cur_].active = true;
+        }
+    }
+
+    {
+        static double acc_wait = 0.0, acc_submit = 0.0, acc_period = 0.0, acc_cpu = 0.0;
+        static double acc_gpu_game = 0.0, acc_gpu_blit = 0.0;
+        static double acc_eye0 = 0.0, acc_eye1 = 0.0;
+        static int acc_n = 0, acc_gpu_n = 0, acc_dual_n = 0;
+        static ULONGLONG last_perf_log = 0;
+        static LARGE_INTEGER prev_present_end{};
+
+        const double to_ms = 1000.0 / static_cast<double>(qpf.QuadPart);
+        const double wait_ms = static_cast<double>(qt1.QuadPart - qt0.QuadPart) * to_ms;
+        const double submit_ms = static_cast<double>(qt2.QuadPart - qt1.QuadPart) * to_ms;
+        acc_wait += wait_ms;
+        acc_submit += submit_ms;
+        acc_period += static_cast<double>(fs.predictedDisplayPeriod) / 1.0e6;
+        if (prev_present_end.QuadPart > 0) {
+            const double frame_ms = static_cast<double>(qt0.QuadPart - prev_present_end.QuadPart) * to_ms;
+            acc_cpu += frame_ms;
+        }
+        prev_present_end = qt2;
+
+        if (sampled_gpu_game_ms >= 0.0) {
+            acc_gpu_game += sampled_gpu_game_ms;
+            acc_gpu_blit += sampled_gpu_blit_ms;
+            ++acc_gpu_n;
+        }
+        if (has_dual_cpu_ms_) {
+            acc_eye0 += last_eye0_cpu_ms_;
+            acc_eye1 += last_eye1_cpu_ms_;
+            ++acc_dual_n;
+            has_dual_cpu_ms_ = false;
+        }
+        ++acc_n;
+
+        const ULONGLONG now_tick = GetTickCount64();
+        if (last_perf_log == 0) last_perf_log = now_tick;
+        if (now_tick - last_perf_log >= 2000 && acc_n > 0) {
+            const char* mode_str = use_cinema_quad ? "cinema" : (dual_eye ? "dual" : "afr");
+            const double fps = acc_n * 1000.0 / static_cast<double>(now_tick - last_perf_log);
+            const double avg_gpu_game = (acc_gpu_n > 0) ? (acc_gpu_game / acc_gpu_n) : -1.0;
+            const double avg_gpu_blit = (acc_gpu_n > 0) ? (acc_gpu_blit / acc_gpu_n) : -1.0;
+            if (acc_dual_n > 0) {
+                Log::Line("[perf] mode=%s submits=%d (%.1f/s) cpuFrame=%.2f ms (eye0=%.2f eye1=%.2f) gpuGame=%.2f ms gpuBlit=%.2f ms xrWait=%.2f ms submit=%.2f ms display=%.2f ms (%.1f Hz)",
+                          mode_str, acc_n, fps, acc_cpu / acc_n,
+                          acc_eye0 / acc_dual_n, acc_eye1 / acc_dual_n,
+                          avg_gpu_game, avg_gpu_blit,
+                          acc_wait / acc_n, acc_submit / acc_n,
+                          acc_period / acc_n,
+                          (acc_period > 0.0) ? 1000.0 * acc_n / acc_period : 0.0);
+            } else {
+                Log::Line("[perf] mode=%s submits=%d (%.1f/s) cpuFrame=%.2f ms gpuGame=%.2f ms gpuBlit=%.2f ms xrWait=%.2f ms submit=%.2f ms display=%.2f ms (%.1f Hz)",
+                          mode_str, acc_n, fps, acc_cpu / acc_n,
+                          avg_gpu_game, avg_gpu_blit,
+                          acc_wait / acc_n, acc_submit / acc_n,
+                          acc_period / acc_n,
+                          (acc_period > 0.0) ? 1000.0 * acc_n / acc_period : 0.0);
+            }
+            acc_wait = acc_submit = acc_period = acc_cpu = 0.0;
+            acc_gpu_game = acc_gpu_blit = acc_eye0 = acc_eye1 = 0.0;
+            acc_n = acc_gpu_n = acc_dual_n = 0;
+            last_perf_log = now_tick;
+        }
+    }
     return true;
 }
 
@@ -1482,6 +1757,12 @@ void OpenXrD3D11::TearDownXr(bool destroy_instance, bool lost) {
 }
 
 void OpenXrD3D11::Shutdown() {
+    ReleasePerfQueries();
+    SafeRelease(left_eye_srv_);
+    SafeRelease(left_eye_tex_);
+    left_eye_w_ = 0;
+    left_eye_h_ = 0;
+    left_eye_fmt_ = DXGI_FORMAT_UNKNOWN;
     SafeRelease(copy_srv_);
     SafeRelease(copy_tex_);
     copy_w_ = 0;
@@ -1490,6 +1771,7 @@ void OpenXrD3D11::Shutdown() {
     SafeRelease(blit_vs_);
     SafeRelease(blit_ps_);
     SafeRelease(blit_sampler_);
+    SafeRelease(blit_point_sampler_);
     SafeRelease(blit_rs_);
     SafeRelease(blit_dss_);
     SafeRelease(blit_bs_);

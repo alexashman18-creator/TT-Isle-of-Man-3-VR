@@ -42,6 +42,8 @@ using GetWindowClientSizeFn = void(__fastcall*)(HWND, int*, int*);
 using Dx11DeviceResetWindowFn = int(__fastcall*)(void*, void*);
 using GetVideoDeviceFn = void*(__fastcall*)();
 using Dx11SetDeviceResetNeededFn = void(__fastcall*)(void*, void*);
+using DeferredRenderLoopRenderFn = void(__fastcall*)(void*, void*);
+using RenderLayerFlushFn = void(__fastcall*)(void*, bool);
 
 DoUpdateFn g_orig_do_update = nullptr;
 InitFromCameraFn g_orig_init_from_camera = nullptr;
@@ -54,6 +56,10 @@ GetWindowClientSizeFn g_orig_get_window_client_size = nullptr;
 Dx11DeviceResetWindowFn g_orig_dx11_device_reset_window = nullptr;
 GetVideoDeviceFn g_get_video_device = nullptr;
 Dx11SetDeviceResetNeededFn g_set_device_reset_needed = nullptr;
+DeferredRenderLoopRenderFn g_orig_drl_render = nullptr;
+RenderLayerFlushFn g_render_layer_flush = nullptr;
+std::uintptr_t g_render_layer_static = 0;
+IDXGISwapChain* g_active_swapchain = nullptr;
 
 OffsetTable g_offsets{};
 std::uintptr_t g_node_transforms_static = 0;
@@ -87,6 +93,16 @@ std::uint64_t g_frame_counter = 0;
 std::uint64_t g_last_log_frame = 0;
 int g_rendered_eye = 0;
 EyePoseState g_rendered_pose{};
+EyePoseState g_rendered_poses[2]{};
+
+// Dual-eye same-frame stereo state (main/render thread)
+std::uintptr_t g_dual_view_ptr = 0;
+float g_dual_clean_cam[12]{};
+float g_dual_orig_proj[16]{};
+EyePoseState g_dual_views[2]{};
+bool g_dual_ready = false;
+bool g_dual_left_captured = false;
+bool g_logged_dual_active = false;
 bool g_logged_proj_once = false;
 bool g_logged_applied_proj_once = false;
 bool g_was_cinema_mode = true;
@@ -372,7 +388,7 @@ bool HfsmStateIsNonRiding(const char* name) {
     std::size_t i = 0;
     for (; name[i] && i < sizeof(lower) - 1; ++i) lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
     lower[i] = '\0';
-    for (const char* k : {"menu", "main", "loading", "garage"}) {
+    for (const char* k : {"menu", "mainmenu", "main_menu", "loading", "garage", "map", "pause", "replay", "photo", "paddock"}) {
         if (std::strstr(lower, k)) return true;
     }
     return false;
@@ -441,10 +457,21 @@ bool DetectGameplayState(const char*& out_reason) {
 
 void LogDetectDiagnostics(bool gameplay, const char* reason, bool changed) {
     static ULONGLONG last_tick = 0;
-    const ULONGLONG now = GetTickCount64();
-    if (!changed && now - last_tick < 2000) return;
-    last_tick = now;
+    static std::uintptr_t prev_cur_menu = 0;
+    static int prev_gui_paused = -1;
+    static char prev_hfsm[64] = "";
     const DetectInputs& d = g_det;
+    const bool signal_edge = (d.cur_menu != prev_cur_menu)
+                          || (d.gui_paused != prev_gui_paused)
+                          || (std::strcmp(d.hfsm_state, prev_hfsm) != 0);
+    prev_cur_menu = d.cur_menu;
+    prev_gui_paused = d.gui_paused;
+    std::strncpy(prev_hfsm, d.hfsm_state, sizeof(prev_hfsm) - 1);
+    prev_hfsm[sizeof(prev_hfsm) - 1] = '\0';
+
+    const ULONGLONG now = GetTickCount64();
+    if (!changed && !signal_edge && now - last_tick < 2000) return;
+    last_tick = now;
     Log::Line("[detect] %s riding=%d reason=%s | gui=%p curMenu=%p guiPaused=%d | paEng=%p appPaused=%d loading=%p loadingActive=%d"
               " | players=%d ktuCam=%p playerGfxCam=%p mainViewCam=%p mainViewRecent=%d | auto=%d override=%d vrCam=%d"
               " | levelName=%s isMainMenu=%d hfsmState=%s signal=%s",
@@ -588,31 +615,11 @@ int __fastcall DoUpdateDetour(void* renderer, void* context, unsigned flags) {
     return res;
 }
 
-void __fastcall InitFromCameraDetour(void* view, const void* camera, const void* viewport, const void* offset) {
-    g_orig_init_from_camera(view, camera, viewport, offset);
-
-    if (!g_xr.IsSessionRunning()) return;
-
-    const auto view_addr = reinterpret_cast<std::uintptr_t>(view);
-    const auto cam_addr = reinterpret_cast<std::uintptr_t>(camera);
-    if (!IsMainView(view_addr, cam_addr)) return;
-
-    g_last_main_view_cam = cam_addr;
-    g_last_main_view_tick = GetTickCount64();
-
-    if (!g_vr_camera_enabled.load()) return;
-
-    EyePoseState views[2]{};
-    {
-        std::lock_guard<std::mutex> lk(g_pose_mutex);
-        if (!g_xr.GetLatestViews(views)) return;
-        UpdateRecenterIfNeeded(views);
-    }
-
-    float clean[12]{};
-    if (!ReadCameraWorldTransform(cam_addr, clean)) return;
-
-    const int eye = static_cast<int>(g_frame_counter & 1u);
+void ApplyEyeToViewContext(std::uintptr_t view_addr,
+                           const float clean[12],
+                           const float orig_proj[16],
+                           const EyePoseState views[2],
+                           int eye) {
     Quat q_rel{};
     Vec3 p_rel{};
     ComputeRelativePose(views, eye, q_rel, p_rel);
@@ -622,16 +629,7 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
 
     const std::uintptr_t transform = view_addr + g_offsets.view_transform;
     float proj[16]{};
-    std::memcpy(proj, reinterpret_cast<const void*>(transform + g_offsets.transform_projection), sizeof(proj));
-
-    if (!g_logged_proj_once) {
-        g_logged_proj_once = true;
-        Log::Line("[vr] Engine original projection matrix:");
-        for (int r = 0; r < 4; ++r) {
-            Log::Line("  P[%d] = %.5f  %.5f  %.5f  %.5f", r,
-                      proj[r*4+0], proj[r*4+1], proj[r*4+2], proj[r*4+3]);
-        }
-    }
+    std::memcpy(proj, orig_proj, sizeof(proj));
 
     if (g_override_proj.load()) {
         ApplyOpenXrFovToProjection(proj,
@@ -659,30 +657,148 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
         std::memcpy(reinterpret_cast<void*>(view_addr + g_offsets.view_culling_eye), eye_pos, sizeof(eye_pos));
     }
     g_rebuild_frustum(reinterpret_cast<void*>(view_addr));
+}
+
+void __fastcall InitFromCameraDetour(void* view, const void* camera, const void* viewport, const void* offset) {
+    g_orig_init_from_camera(view, camera, viewport, offset);
+
+    if (!g_xr.IsSessionRunning()) return;
+
+    const auto view_addr = reinterpret_cast<std::uintptr_t>(view);
+    const auto cam_addr = reinterpret_cast<std::uintptr_t>(camera);
+    if (!IsMainView(view_addr, cam_addr)) return;
+
+    g_last_main_view_cam = cam_addr;
+    g_last_main_view_tick = GetTickCount64();
+
+    if (!g_vr_camera_enabled.load()) {
+        g_dual_ready = false;
+        g_dual_left_captured = false;
+        return;
+    }
+
+    EyePoseState views[2]{};
+    {
+        std::lock_guard<std::mutex> lk(g_pose_mutex);
+        if (!g_xr.GetLatestViews(views)) return;
+        UpdateRecenterIfNeeded(views);
+    }
+
+    float clean[12]{};
+    if (!ReadCameraWorldTransform(cam_addr, clean)) return;
+
+    const std::uintptr_t transform = view_addr + g_offsets.view_transform;
+    float orig_proj[16]{};
+    std::memcpy(orig_proj, reinterpret_cast<const void*>(transform + g_offsets.transform_projection), sizeof(orig_proj));
+
+    if (!g_logged_proj_once) {
+        g_logged_proj_once = true;
+        Log::Line("[vr] Engine original projection matrix:");
+        for (int r = 0; r < 4; ++r) {
+            Log::Line("  P[%d] = %.5f  %.5f  %.5f  %.5f", r,
+                      orig_proj[r*4+0], orig_proj[r*4+1], orig_proj[r*4+2], orig_proj[r*4+3]);
+        }
+    }
+
+    const bool use_dual = (g_cfg.stereo_mode == 1) && (g_orig_drl_render != nullptr);
+    const int eye = use_dual ? 0 : static_cast<int>(g_frame_counter & 1u);
+
+    ApplyEyeToViewContext(view_addr, clean, orig_proj, views, eye);
 
     g_main_view_rendered_this_frame.store(true);
     {
         std::lock_guard<std::mutex> lk(g_pose_mutex);
         g_rendered_eye = eye;
         g_rendered_pose = views[eye];
+        g_rendered_poses[0] = views[0];
+        g_rendered_poses[1] = views[1];
+    }
+
+    if (use_dual) {
+        g_dual_view_ptr = view_addr;
+        std::memcpy(g_dual_clean_cam, clean, sizeof(clean));
+        std::memcpy(g_dual_orig_proj, orig_proj, sizeof(orig_proj));
+        g_dual_views[0] = views[0];
+        g_dual_views[1] = views[1];
+        g_dual_ready = true;
+        g_dual_left_captured = false;
+    } else {
+        g_dual_ready = false;
+        g_dual_left_captured = false;
     }
 
     const ULONGLONG now = GetTickCount64();
     if (now - g_last_log_tick >= g_cfg.log_interval_ms) {
-        const double dt_s = (g_last_log_tick > 0 && now > g_last_log_tick)
-            ? static_cast<double>(now - g_last_log_tick) * 0.001
-            : 0.0;
-        const double fps = (dt_s > 0.0) ? static_cast<double>(g_frame_counter - g_last_log_frame) / dt_s : 0.0;
+        const double dt = (g_last_log_tick == 0) ? 0.0 : (now - g_last_log_tick) / 1000.0;
+        const double fps = (dt > 0.0) ? static_cast<double>(g_frame_counter - g_last_log_frame) / dt : 0.0;
         g_last_log_tick = now;
         g_last_log_frame = g_frame_counter;
-        Log::Line("[vr] frame=%llu fps=%.1f bb=%ux%u eye=%s ipd_sc=%.2f fov_mul=%.2f seat=(%.2f,%.2f) steer=%.2f thr=%.2f",
-                  static_cast<unsigned long long>(g_frame_counter),
-                  fps,
+        Log::Line("[vr] frame=%llu fps=%.1f mode=%s bb=%ux%u ipd_sc=%.2f fov_mul=%.2f seat=(%.2f,%.2f) steer=%.2f thr=%.2f",
+                  static_cast<unsigned long long>(g_frame_counter), fps,
+                  use_dual ? "dual" : (eye == 0 ? "afr-L" : "afr-R"),
                   g_xr.BackbufferWidth(), g_xr.BackbufferHeight(),
-                  eye == 0 ? "L" : "R",
                   g_cfg.ipd_scale, g_cfg.fov_multiplier,
                   g_cfg.seat_offset_forward, g_cfg.seat_offset_up,
                   g_input.LastSteerX(), g_input.LastThrottle());
+    }
+}
+
+void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_desc) {
+    const bool do_dual = (g_cfg.stereo_mode == 1)
+                      && g_vr_camera_enabled.load()
+                      && g_xr.IsSessionRunning()
+                      && g_dual_ready
+                      && (reinterpret_cast<std::uintptr_t>(render_desc) == g_dual_view_ptr)
+                      && (g_active_swapchain != nullptr);
+
+    if (!do_dual) {
+        g_orig_drl_render(render_loop, render_desc);
+        return;
+    }
+
+    g_dual_ready = false;
+
+    LARGE_INTEGER qpf{}, t0{}, t1{}, t2{}, t3{};
+    QueryPerformanceFrequency(&qpf);
+    QueryPerformanceCounter(&t0);
+
+    // Pass 0: Render Left Eye (ViewContext[0] already set to Eye 0 in InitFromCameraDetour)
+    g_orig_drl_render(render_loop, render_desc);
+
+    // Flush any deferred draw passes in PlayAll's RenderLayer so backbuffer has Left Eye
+    std::uintptr_t rl = 0;
+    if (g_render_layer_static && SafeRead(g_render_layer_static, rl) && rl != 0 && g_render_layer_flush) {
+        g_render_layer_flush(reinterpret_cast<void*>(rl), false);
+    }
+
+    QueryPerformanceCounter(&t1);
+
+    // Capture Left Eye backbuffer into persistent GPU texture
+    bool captured = false;
+    ID3D11Texture2D* bb = nullptr;
+    if (SUCCEEDED(g_active_swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) && bb) {
+        captured = g_xr.CaptureLeftEye(bb);
+        bb->Release();
+    }
+
+    if (captured) {
+        // Reconfigure ViewContext[0] in-place for Right Eye (Eye 1) using the SAME frame's camera & OpenXR pose
+        ApplyEyeToViewContext(g_dual_view_ptr, g_dual_clean_cam, g_dual_orig_proj, g_dual_views, 1);
+
+        QueryPerformanceCounter(&t2);
+        // Pass 1: Render Right Eye into backbuffer
+        g_orig_drl_render(render_loop, render_desc);
+        QueryPerformanceCounter(&t3);
+
+        const double to_ms = 1000.0 / static_cast<double>(qpf.QuadPart);
+        g_xr.RecordDualCpuTimings(static_cast<double>(t1.QuadPart - t0.QuadPart) * to_ms,
+                                  static_cast<double>(t3.QuadPart - t2.QuadPart) * to_ms);
+        g_dual_left_captured = true;
+
+        if (!g_logged_dual_active) {
+            g_logged_dual_active = true;
+            Log::Line("[vr] Same-frame dual-eye stereo ACTIVE (both eyes rendered per game frame via DeferredRenderLoop::Render)");
+        }
     }
 }
 
@@ -915,9 +1031,23 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                         }
                     }
                 }
-                g_xr.SubmitEyeAndEndFrame(bb, eye, pose, use_cinema,
-                                          g_cfg.fxaa_enabled, g_cfg.sharpen_strength,
-                                          overlay_rgba, overlay_w, overlay_h, overlay_pose);
+                if (!use_cinema && g_cfg.stereo_mode == 1 && g_dual_left_captured) {
+                    EyePoseState p0{}, p1{};
+                    {
+                        std::lock_guard<std::mutex> lk(g_pose_mutex);
+                        p0 = g_rendered_poses[0];
+                        p1 = g_rendered_poses[1];
+                    }
+                    g_dual_left_captured = false;
+                    g_xr.SubmitDualEyesAndEndFrame(bb, p0, p1,
+                                                   g_cfg.fxaa_enabled, g_cfg.sharpen_strength,
+                                                   overlay_rgba, overlay_w, overlay_h, overlay_pose);
+                } else {
+                    g_dual_left_captured = false;
+                    g_xr.SubmitEyeAndEndFrame(bb, eye, pose, use_cinema,
+                                              g_cfg.fxaa_enabled, g_cfg.sharpen_strength,
+                                              overlay_rgba, overlay_w, overlay_h, overlay_pose);
+                }
                 bb->Release();
             }
             if (g_cfg.disable_game_vsync) {
@@ -1035,6 +1165,8 @@ DWORD WINAPI InitThread(LPVOID) {
     g_rebuild_frustum = reinterpret_cast<RebuildFrustumFn>(base + g_offsets.rebuild_frustum_rva);
     g_get_video_device = reinterpret_cast<GetVideoDeviceFn>(base + g_offsets.get_video_device_rva);
     g_set_device_reset_needed = reinterpret_cast<Dx11SetDeviceResetNeededFn>(base + g_offsets.dx11_set_device_reset_needed_rva);
+    g_render_layer_static = base + g_offsets.render_layer_ptr_rva;
+    g_render_layer_flush = reinterpret_cast<RenderLayerFlushFn>(base + g_offsets.render_layer_flush_rva);
 
     if (MH_Initialize() != MH_OK) {
         Log::Line("[hook] ERROR: MH_Initialize failed");
@@ -1059,6 +1191,10 @@ DWORD WINAPI InitThread(LPVOID) {
               reinterpret_cast<void**>(&g_orig_helmet_placement), "HelmetPlacement")) return 0;
     if (!hook(g_offsets.actor_set_world_matrix_rva, reinterpret_cast<void*>(&ActorSetWorldMatrixDetour),
               reinterpret_cast<void**>(&g_orig_actor_set_world_matrix), "Actor::SetWorldMatrix")) return 0;
+    if (!hook(g_offsets.deferred_render_loop_render_rva, reinterpret_cast<void*>(&DeferredRenderLoopRenderDetour),
+              reinterpret_cast<void**>(&g_orig_drl_render), "DeferredRenderLoop::Render")) {
+        Log::Line("[hook] WARNING: DeferredRenderLoop::Render hook failed; dual-eye stereo will fall back to AFR");
+    }
     if (g_cfg.force_vr_resolution) {
         hook(g_offsets.dx11_device_reset_window_rva, reinterpret_cast<void*>(&Dx11DeviceResetWindowDetour),
              reinterpret_cast<void**>(&g_orig_dx11_device_reset_window), "VideoDeviceDX11Windows::DeviceReset");

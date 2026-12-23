@@ -93,6 +93,7 @@ const uint8_t kFont5x7[64][7] = {
 
 enum MenuItemId {
     ITEM_RECENTER = 0,
+    ITEM_STEREO_MODE,
     ITEM_AUTO_SWITCH,
     ITEM_IPD_SCALE,
     ITEM_FOV_MUL,
@@ -103,8 +104,12 @@ enum MenuItemId {
     ITEM_LEAN_TURN,
     ITEM_LEAN_SENS,
     ITEM_HANDLEBAR,
+    ITEM_BAR_RANGE,
+    ITEM_BAR_CURVE,
+    ITEM_BAR_SMOOTH,
     ITEM_BAR_TWIST,
     ITEM_OVERRIDE_PAD,
+    ITEM_FXAA,
     ITEM_SHARPEN,
     ITEM_RENDER_SCALE,
     ITEM_SAVE,
@@ -243,6 +248,14 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 SetStatusMessage("RECENTERED & CALIBRATED!");
             }
             break;
+        case ITEM_STEREO_MODE:
+            if (step_x || press_a) {
+                cfg.stereo_mode = (cfg.stereo_mode == 1) ? 0 : 1;
+                act.config_changed = true;
+                changed_since_open_ = true;
+                dirty_ = true;
+            }
+            break;
         case ITEM_AUTO_SWITCH: toggle_b(cfg.auto_switch_vr); break;
         case ITEM_IPD_SCALE: adjust_f(cfg.ipd_scale, 0.05f, 0.50f, 2.00f); break;
         case ITEM_FOV_MUL: adjust_f(cfg.fov_multiplier, 0.02f, 0.70f, 1.30f); break;
@@ -253,8 +266,12 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
         case ITEM_LEAN_TURN: toggle_b(cfg.lean_to_turn_enabled); break;
         case ITEM_LEAN_SENS: adjust_f(cfg.lean_sensitivity, 0.10f, 0.40f, 2.50f); break;
         case ITEM_HANDLEBAR: toggle_b(cfg.handlebar_mode_enabled); break;
+        case ITEM_BAR_RANGE: adjust_f(cfg.handlebar_range_deg, 2.5f, 10.0f, 60.0f); break;
+        case ITEM_BAR_CURVE: adjust_f(cfg.handlebar_curve, 0.05f, 1.00f, 2.50f); break;
+        case ITEM_BAR_SMOOTH: adjust_f(cfg.handlebar_smoothing, 0.02f, 0.00f, 0.50f); break;
         case ITEM_BAR_TWIST: toggle_b(cfg.handlebar_twist_throttle); break;
         case ITEM_OVERRIDE_PAD: toggle_b(cfg.controller_override_real_pad); break;
+        case ITEM_FXAA: toggle_b(cfg.fxaa_enabled); break;
         case ITEM_SHARPEN: adjust_f(cfg.sharpen_strength, 0.05f, 0.00f, 1.00f); break;
         case ITEM_RENDER_SCALE: adjust_f(cfg.render_scale, 0.05f, 0.50f, 1.25f); break;
         case ITEM_SAVE:
@@ -329,6 +346,7 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
 
     const char* labels[ITEM_COUNT] = {
         "RECENTER & CALIBRATE",
+        "STEREO MODE",
         "AUTO VR SWITCH",
         "STEREO DEPTH (IPD SCALE)",
         "FOV MULTIPLIER",
@@ -339,16 +357,20 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
         "LEAN-TO-TURN STEERING",
         "LEAN SENSITIVITY",
         "HANDLEBAR STEERING",
+        "HANDLEBAR RANGE (DEG)",
+        "HANDLEBAR CURVE (EXPO)",
+        "HANDLEBAR SMOOTHING",
         "HANDLEBAR TWIST THROTTLE",
         "OVERRIDE REAL GAMEPAD",
+        "MOD FXAA",
         "CAS SHARPENING",
         "RENDER SCALE (RESOLUTION)",
         "SAVE TO TT3VR.INI",
     };
 
     char valbuf[64]{};
-    const int start_y = 66;
-    const int row_h = 27;
+    const int start_y = 60;
+    const int row_h = 25;
 
     for (int i = 0; i < ITEM_COUNT; ++i) {
         const int ry = start_y + i * row_h;
@@ -369,6 +391,10 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_RECENTER:
                 std::snprintf(valbuf, sizeof(valbuf), "[ PRESS A ]");
                 val_col = RGBA(105, 240, 174);
+                break;
+            case ITEM_STEREO_MODE:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.stereo_mode == 1 ? "DUAL (SAME-FRAME)" : "AFR (ALT-FRAME)");
+                val_col = cfg.stereo_mode == 1 ? RGBA(105, 240, 174) : RGBA(255, 213, 79);
                 break;
             case ITEM_AUTO_SWITCH:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.auto_switch_vr ? "ON" : "OFF");
@@ -403,6 +429,15 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.handlebar_mode_enabled ? "ON" : "OFF");
                 val_col = cfg.handlebar_mode_enabled ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
                 break;
+            case ITEM_BAR_RANGE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.1f DEG >", cfg.handlebar_range_deg);
+                break;
+            case ITEM_BAR_CURVE:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f %s >", cfg.handlebar_curve, cfg.handlebar_curve <= 1.02f ? "LIN" : "EXP");
+                break;
+            case ITEM_BAR_SMOOTH:
+                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.handlebar_smoothing);
+                break;
             case ITEM_BAR_TWIST:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.handlebar_twist_throttle ? "ON" : "OFF");
                 val_col = cfg.handlebar_twist_throttle ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
@@ -410,6 +445,10 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_OVERRIDE_PAD:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.controller_override_real_pad ? "ON" : "OFF");
                 val_col = cfg.controller_override_real_pad ? RGBA(255, 213, 79) : RGBA(180, 190, 205);
+                break;
+            case ITEM_FXAA:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.fxaa_enabled ? "ON" : "OFF");
+                val_col = cfg.fxaa_enabled ? RGBA(255, 213, 79) : RGBA(105, 240, 174);
                 break;
             case ITEM_SHARPEN:
                 std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.sharpen_strength);

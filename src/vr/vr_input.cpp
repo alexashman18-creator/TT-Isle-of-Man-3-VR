@@ -60,8 +60,9 @@ DWORD g_packet_num = 1;
 
 // Steering calibration
 float g_lean_ref_roll_deg = 0.0f;
-float g_bar_ref_yaw_deg = 0.0f;
+float g_bar_ref_roll_deg = 0.0f;
 float g_bar_ref_twist_deg = 0.0f;
+float g_bar_filtered = 0.0f;
 bool g_bar_calibrated = false;
 
 // Rumble state from XInputSetState
@@ -102,16 +103,16 @@ float ComputeRightHandPitchDeg(const XrPosef& grip_pose, const Quat& ref_inv_yaw
     return std::atan2(fwd.y, horiz) * kRadToDeg;
 }
 
-float ComputeHandlebarYawDeg(const XrPosef& left_p, const XrPosef& right_p, const Quat& ref_inv_yaw) {
+float ComputeHandlebarRollDeg(const XrPosef& left_p, const XrPosef& right_p, const Quat& ref_inv_yaw) {
     const Vec3 diff_world{
         right_p.position.x - left_p.position.x,
         right_p.position.y - left_p.position.y,
         right_p.position.z - left_p.position.z,
     };
     const Vec3 d = QuatRotate(ref_inv_yaw, diff_world);
-    // Neutral bar points along +X (right hand to right of left hand).
-    // Turning bars right pushes left hand forward (-Z) and right hand back (+Z), so d.z > 0.
-    return std::atan2(d.z, std::max(0.05f, d.x)) * kRadToDeg;
+    // Project hand-to-hand vector into bike's frontal plane (XY, roll):
+    // Neutral bar points along +X; rolling right lowers right hand (-Y), so -d.y > 0 -> steer right (+).
+    return std::atan2(-d.y, std::max(0.05f, d.x)) * kRadToDeg;
 }
 
 DWORD HandleGetState(int slot_idx, DWORD dwUserIndex, XINPUT_STATE* pState) {
@@ -301,17 +302,18 @@ void VrInput::CalibrateNeutral(const Quat& hmd_rel_q,
                                const Quat& ref_inv_yaw) {
     std::lock_guard<std::mutex> lk(g_input_mutex);
     g_lean_ref_roll_deg = QuatRollRad(hmd_rel_q) * kRadToDeg;
+    g_bar_filtered = 0.0f;
     if (ctrl.left_pose_valid && ctrl.right_pose_valid) {
-        g_bar_ref_yaw_deg = ComputeHandlebarYawDeg(ctrl.left_grip_pose, ctrl.right_grip_pose, ref_inv_yaw);
+        g_bar_ref_roll_deg = ComputeHandlebarRollDeg(ctrl.left_grip_pose, ctrl.right_grip_pose, ref_inv_yaw);
         g_bar_ref_twist_deg = ComputeRightHandPitchDeg(ctrl.right_grip_pose, ref_inv_yaw);
         g_bar_calibrated = true;
     } else {
-        g_bar_ref_yaw_deg = 0.0f;
+        g_bar_ref_roll_deg = 0.0f;
         g_bar_ref_twist_deg = 0.0f;
         g_bar_calibrated = false;
     }
-    Log::Line("[input] Calibrated steering neutral: lean_roll=%.1f deg bar_yaw=%.1f deg twist=%.1f deg",
-              g_lean_ref_roll_deg, g_bar_ref_yaw_deg, g_bar_ref_twist_deg);
+    Log::Line("[input] Calibrated steering neutral: lean_roll=%.1f deg bar_roll=%.1f deg twist=%.1f deg",
+              g_lean_ref_roll_deg, g_bar_ref_roll_deg, g_bar_ref_twist_deg);
 }
 
 void VrInput::ReleaseVirtualPad() {
@@ -363,16 +365,29 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
         }
     }
 
-    // Optional immersive steering: Virtual Handlebars + Twist Throttle
+    // Optional immersive steering: Virtual Handlebars (bike-plane roll) + Twist Throttle
     if (g_in_cfg.handlebar_mode_enabled && ctrl.left_pose_valid && ctrl.right_pose_valid) {
-        const float yaw_deg = ComputeHandlebarYawDeg(ctrl.left_grip_pose, ctrl.right_grip_pose, ref_inv_yaw)
-                            - (g_bar_calibrated ? g_bar_ref_yaw_deg : 0.0f);
+        const float cur_roll = ComputeHandlebarRollDeg(ctrl.left_grip_pose, ctrl.right_grip_pose, ref_inv_yaw);
+        if (!g_bar_calibrated) {
+            g_bar_ref_roll_deg = cur_roll;
+            g_bar_ref_twist_deg = ComputeRightHandPitchDeg(ctrl.right_grip_pose, ref_inv_yaw);
+            g_bar_calibrated = true;
+        }
+        const float roll_deg = cur_roll - g_bar_ref_roll_deg;
         const float dz = g_in_cfg.handlebar_deadzone_deg;
-        if (std::fabs(yaw_deg) > dz) {
-            const float sign = (yaw_deg < 0.0f) ? -1.0f : 1.0f;
+        float raw_bar = 0.0f;
+        if (std::fabs(roll_deg) > dz) {
+            const float sign = (roll_deg < 0.0f) ? -1.0f : 1.0f;
             const float denom = std::max(5.0f, g_in_cfg.handlebar_range_deg - dz);
-            const float bar_val = std::clamp(sign * ((std::fabs(yaw_deg) - dz) / denom), -1.0f, 1.0f);
-            immersive_steer += bar_val;
+            const float norm = std::clamp((std::fabs(roll_deg) - dz) / denom, 0.0f, 1.0f);
+            const float curve = std::clamp(g_in_cfg.handlebar_curve, 1.0f, 2.5f);
+            const float shaped = (curve > 1.001f) ? std::pow(norm, curve) : norm;
+            raw_bar = sign * shaped;
+        }
+        const float sm = std::clamp(g_in_cfg.handlebar_smoothing, 0.0f, 0.5f);
+        g_bar_filtered = (sm > 0.001f) ? (g_bar_filtered * sm + raw_bar * (1.0f - sm)) : raw_bar;
+        if (std::fabs(g_bar_filtered) > 0.0005f) {
+            immersive_steer += g_bar_filtered;
             immersive_active = true;
         }
         if (g_in_cfg.handlebar_twist_throttle) {
