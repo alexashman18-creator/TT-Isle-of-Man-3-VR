@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cctype>
 #include <mutex>
 #include <string>
 
@@ -282,6 +283,10 @@ struct DetectInputs {
     std::uintptr_t main_cam = 0;      // last main-view camera passed to InitFromCamera
     int main_view_seen = 0;
     ULONGLONG last_main_view_tick = 0;
+    char level_name[256] = {};
+    int is_main_menu = -1;
+    char hfsm_state[128] = {};
+    int hfsm_ok = 0;
 };
 DetectInputs g_det{};
 std::uintptr_t g_last_main_view_cam = 0;
@@ -297,6 +302,80 @@ std::uintptr_t PlayerKtuCamera() {
     std::uintptr_t ktu_cam = 0;
     SafeRead(players + g_offsets.player_camera, ktu_cam);
     return ktu_cam;
+}
+
+
+// ---- Menu detection via the loaded level (GameEngine::IsMainMenu) and the game-flow HFSM ----
+// Verified in disassembly (steam-win64-20241212):
+//   GameEngine::IsMainMenu (RVA 0x74ae80): lm=[this+0x50]; lvl=[lm+0x40]; name = lvl ? lvl+0x38 : "";
+//                                          tail-calls LevelManager::IsMainLevel(lm, name)
+//   LevelManager::IsMainLevel (RVA 0x7bf6c0): count=[this+0x24] (int), array=[this+0x28], stride 0x20;
+//                                          true if any entry std::string contains the level name.
+//   HFSM::GetCurrentState (RVA 0x3843b0): [this+0x78]; callers pass PlayAll GameEngine::s_pInstance,
+//                                          so the PlayAll engine IS the game-flow HFSM.
+//   State::GetName (RVA 0x426b40): returns this+0x40 (std::string).
+bool ReadStdString(std::uintptr_t str, char* out, std::size_t cap) {
+    out[0] = '\0';
+    std::uint64_t size = 0, capacity = 0;
+    if (!SafeRead(str + 0x10, size) || !SafeRead(str + 0x18, capacity)) return false;
+    if (capacity < size || capacity > (1u << 20) || size > (1u << 16)) return false;
+    std::uintptr_t data = str;
+    if (capacity >= 16) {
+        if (!SafeRead(str, data) || data < 0x10000) return false;
+    }
+    const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(size, cap - 1));
+    if (n > 0) {
+        SIZE_T got = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(data), out, n, &got) || got != n) {
+            out[0] = '\0';
+            return false;
+        }
+    }
+    out[n] = '\0';
+    return true;
+}
+
+// Returns 1 = main menu level, 0 = not, -1 = unknown (also unknown if the level is not loaded yet).
+int QueryIsMainMenu(std::uintptr_t pa_engine, char* level_name, std::size_t cap) {
+    level_name[0] = '\0';
+    if (pa_engine == 0) return -1;
+    std::uintptr_t lm = 0, lvl = 0;
+    if (!SafeRead(pa_engine + 0x50, lm) || lm == 0) return -1;
+    if (!SafeRead(lm + 0x40, lvl) || lvl == 0) return -1;
+    if (!ReadStdString(lvl + 0x38, level_name, cap)) return -1;
+    std::int32_t count = 0;
+    std::uintptr_t arr = 0;
+    if (!SafeRead(lm + 0x24, count) || count < 0 || count > 256) return -1;
+    if (count == 0) return 0;
+    if (!SafeRead(lm + 0x28, arr) || arr == 0) return -1;
+    bool readable_any = false;
+    for (std::int32_t i = 0; i < count; ++i) {
+        char entry[512];
+        if (!ReadStdString(arr + static_cast<std::uintptr_t>(i) * 0x20, entry, sizeof(entry))) continue;
+        readable_any = true;
+        if (std::strstr(entry, level_name) != nullptr) return 1;  // empty name is contained => menu
+    }
+    return readable_any ? 0 : -1;
+}
+
+bool ReadHfsmStateName(std::uintptr_t pa_engine, char* out, std::size_t cap) {
+    out[0] = '\0';
+    if (pa_engine == 0) return false;
+    std::uintptr_t st = 0;
+    if (!SafeRead(pa_engine + 0x78, st) || st == 0) return false;
+    return ReadStdString(st + 0x40, out, cap);
+}
+
+bool HfsmStateIsNonRiding(const char* name) {
+    if (!name || !name[0]) return false;
+    char lower[128];
+    std::size_t i = 0;
+    for (; name[i] && i < sizeof(lower) - 1; ++i) lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
+    lower[i] = '\0';
+    for (const char* k : {"menu", "main", "loading", "garage"}) {
+        if (std::strstr(lower, k)) return true;
+    }
+    return false;
 }
 
 // Determines whether the player is actively riding in gameplay (vs main menu, pause menu, loading, replay).
@@ -337,6 +416,9 @@ bool DetectGameplayState(const char*& out_reason) {
     d.ktu_cam = PlayerKtuCamera();
     d.player_cam = PlayerGraphicsCamera();
 
+    d.is_main_menu = QueryIsMainMenu(d.pa_engine, d.level_name, sizeof(d.level_name));
+    d.hfsm_ok = ReadHfsmStateName(d.pa_engine, d.hfsm_state, sizeof(d.hfsm_state)) ? 1 : 0;
+
     if (d.gui_mgr == 0) fail("no_gui_mgr");
     if (d.gui_paused > 0) fail("game_paused");
     if (d.app_paused > 0) fail("app_paused");
@@ -345,6 +427,12 @@ bool DetectGameplayState(const char*& out_reason) {
     if (d.player_cam == 0) fail("no_player_cam");
     if (!d.main_view_seen) fail("no_recent_main_view");
     else if (d.player_cam != 0 && d.main_cam != d.player_cam) fail("non_player_cam");
+
+    // The main menu's 3D background renders through player 0's camera, so also require that the
+    // loaded level is not a menu level (GameEngine::IsMainMenu) and/or the game-flow state is not a menu.
+    const int sig = g_cfg.auto_switch_signal;  // 0=level, 1=hfsm, 2=both
+    if (sig != 1 && d.is_main_menu != 0) fail(d.is_main_menu > 0 ? "main_menu_level" : "level_unknown");
+    if (sig != 0 && d.hfsm_ok && HfsmStateIsNonRiding(d.hfsm_state)) fail("hfsm_menu_state");
 
     g_det = d;
     out_reason = reason;
@@ -358,7 +446,8 @@ void LogDetectDiagnostics(bool gameplay, const char* reason, bool changed) {
     last_tick = now;
     const DetectInputs& d = g_det;
     Log::Line("[detect] %s riding=%d reason=%s | gui=%p curMenu=%p guiPaused=%d | paEng=%p appPaused=%d loading=%p loadingActive=%d"
-              " | players=%d ktuCam=%p playerGfxCam=%p mainViewCam=%p mainViewRecent=%d | auto=%d override=%d vrCam=%d",
+              " | players=%d ktuCam=%p playerGfxCam=%p mainViewCam=%p mainViewRecent=%d | auto=%d override=%d vrCam=%d"
+              " | levelName=%s isMainMenu=%d hfsmState=%s signal=%s",
               changed ? "CHANGE" : "tick",
               gameplay ? 1 : 0, reason,
               reinterpret_cast<void*>(d.gui_mgr), reinterpret_cast<void*>(d.cur_menu), d.gui_paused,
@@ -367,7 +456,10 @@ void LogDetectDiagnostics(bool gameplay, const char* reason, bool changed) {
               d.player_count, reinterpret_cast<void*>(d.ktu_cam), reinterpret_cast<void*>(d.player_cam),
               reinterpret_cast<void*>(d.main_cam), d.main_view_seen,
               g_cfg.auto_switch_vr ? 1 : 0, g_manual_override_active.load() ? 1 : 0,
-              g_vr_camera_enabled.load() ? 1 : 0);
+              g_vr_camera_enabled.load() ? 1 : 0,
+              d.level_name[0] ? d.level_name : "-", d.is_main_menu,
+              d.hfsm_ok ? d.hfsm_state : "-",
+              g_cfg.auto_switch_signal == 1 ? "hfsm" : (g_cfg.auto_switch_signal == 2 ? "both" : "level"));
 }
 
 void SetVrCameraEnabled(bool on, const char* why) {

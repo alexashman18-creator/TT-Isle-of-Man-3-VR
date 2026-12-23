@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include <cctype>
 #include "vr/vr_config.h"
 
 #include <windows.h>
@@ -23,6 +24,8 @@ constexpr const char* kDefaultVrIni =
     "; 0 = AFR (Alternate-Frame Rendering)\n"
     "RenderMode=0\n"
     "; 1 = Boot in 2D Cinema Quad and auto-switch to Stereo 3D VR when riding (no hotkey faff)\n"
+    "; Menu detection signal: level (loaded level is a menu level), hfsm (game-flow state), or both\n"
+    "AutoSwitchSignal=level\n"
     "AutoSwitchVrMode=1\n"
     "; World scale multiplier for head movement (1.0 = 1:1 metres)\n"
     "WorldScale=1.00\n"
@@ -164,6 +167,15 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.override_projection = ReadIntHexOrDec(L"VR", L"OverrideProjection", 1, p) != 0;
     c.allow_projection_toggle = ReadIntHexOrDec(L"VR", L"AllowProjectionToggle", 0, p) != 0;
     c.auto_switch_menu_blocks_vr = ReadIntHexOrDec(L"VR", L"AutoSwitchMenuBlocksVr", 0, p) != 0;
+    {
+        std::string sig = ReadStr(L"VR", L"AutoSwitchSignal", "level", p);
+        for (auto& ch : sig) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        c.auto_switch_signal = (sig == "hfsm") ? 1 : (sig == "both") ? 2 : 0;
+        // Append the new key to an existing ini without touching any other value.
+        wchar_t probe[8]{};
+        GetPrivateProfileStringW(L"VR", L"AutoSwitchSignal", L"", probe, 8, p);
+        if (probe[0] == L'\0') WritePrivateProfileStringW(L"VR", L"AutoSwitchSignal", L"level", p);
+    }
     c.carry_helmet = ReadIntHexOrDec(L"VR", L"CarryHelmet", 1, p) != 0;
     c.disable_game_vsync = ReadIntHexOrDec(L"VR", L"DisableGameVSync", 1, p) != 0;
 

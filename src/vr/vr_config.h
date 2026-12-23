@@ -19,6 +19,7 @@ struct VrConfig {
     bool override_projection = true;
     bool allow_projection_toggle = false;  // debug: let F9 turn the OpenXR projection off
     bool auto_switch_menu_blocks_vr = false; // treat GetCurrentMenu()!=0 as "not riding"
+    int auto_switch_signal = 0;  // 0=level (IsMainMenu), 1=hfsm (game-flow state), 2=both
     bool carry_helmet = true;
     bool disable_game_vsync = true;
 
