@@ -1377,11 +1377,37 @@ bool OpenXrD3D11::EnsureHudSwapchain(uint32_t w, uint32_t h) {
 }
 
 
-void OpenXrD3D11::StopForShutdown(const char* why) {
+void OpenXrD3D11::StopForShutdown(const char* why, bool teardown_on_render_thread) {
     if (stopped_) return;
     stopped_ = true;
+    const bool was_running = session_running_;
     session_running_ = false;
-    Log::Line("[openxr] Frame submission stopped (%s); no further XR/D3D work from the mod", why ? why : "?");
+    Log::Line("[openxr] Frame submission stopped (%s); teardown=%d", why ? why : "?", teardown_on_render_thread ? 1 : 0);
+    if (!teardown_on_render_thread) return;
+
+    // Called on the render thread while the game's D3D11 device is still alive (e.g. window closed).
+    // End the OpenXR session and destroy swapchains/session cleanly BEFORE PlayAll destroys its
+    // D3D11 device, so Virtual Desktop's runtime doesn't crash releasing dead D3D11 resources.
+    // Intentionally skip xrDestroyInstance() at process exit to avoid runtime detach races.
+    if (ctx_) ctx_->Flush();
+    if (was_running && session_ != XR_NULL_HANDLE && pfn_end_session_) {
+        pfn_end_session_(session_);
+    }
+    PumpRetiredResources(true);
+    ReleasePerfQueries();
+    SafeRelease(left_eye_srv_);
+    SafeRelease(left_eye_tex_);
+    left_eye_w_ = left_eye_h_ = 0;
+    left_eye_fmt_ = DXGI_FORMAT_UNKNOWN;
+    SafeRelease(copy_srv_);
+    SafeRelease(copy_tex_);
+    copy_w_ = copy_h_ = 0;
+    copy_fmt_ = DXGI_FORMAT_UNKNOWN;
+    hands_renderer_.Shutdown();
+    hands_init_attempted_ = false;
+    TearDownXr(/*destroy_instance=*/false, /*lost=*/false);
+    if (ctx_) ctx_->Flush();
+    Log::Line("[openxr] Clean exit teardown complete (swapchains & session destroyed; instance kept for process exit)");
 }
 
 void OpenXrD3D11::RetireResource(IUnknown* r) {
@@ -1798,7 +1824,43 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                 proj_layer.views = proj_views;
                 layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj_layer);
             }
+        } else {
             // AFR fallback: one eye updated per game frame
+            static int s_afr_diag_count = 0;
+            if (s_afr_diag_count < 3 && backbuffer && dev_ && ctx_) {
+                D3D11_TEXTURE2D_DESC bbd{};
+                backbuffer->GetDesc(&bbd);
+                uint8_t px[4] = {0, 0, 0, 0};
+                bool read_ok = false;
+                if (bbd.Width >= 2 && bbd.Height >= 2 && bbd.SampleDesc.Count == 1) {
+                    D3D11_TEXTURE2D_DESC sd{};
+                    sd.Width = 1;
+                    sd.Height = 1;
+                    sd.MipLevels = 1;
+                    sd.ArraySize = 1;
+                    sd.Format = bbd.Format;
+                    sd.SampleDesc.Count = 1;
+                    sd.Usage = D3D11_USAGE_STAGING;
+                    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                    ID3D11Texture2D* stg = nullptr;
+                    if (SUCCEEDED(dev_->CreateTexture2D(&sd, nullptr, &stg)) && stg) {
+                        D3D11_BOX box{bbd.Width / 2, bbd.Height / 2, 0, bbd.Width / 2 + 1, bbd.Height / 2 + 1, 1};
+                        ctx_->CopySubresourceRegion(stg, 0, 0, 0, 0, backbuffer, 0, &box);
+                        D3D11_MAPPED_SUBRESOURCE mapped{};
+                        if (SUCCEEDED(ctx_->Map(stg, 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
+                            std::memcpy(px, mapped.pData, 4);
+                            ctx_->Unmap(stg, 0);
+                            read_ok = true;
+                        }
+                        stg->Release();
+                    }
+                }
+                Log::Line("[afr-diag] frame#%d eye=%d bb=%ux%u fmt=%d samples=%u centerRGBA=(%u,%u,%u,%u) read=%d",
+                          s_afr_diag_count, eye_index, bbd.Width, bbd.Height,
+                          static_cast<int>(bbd.Format), bbd.SampleDesc.Count,
+                          px[0], px[1], px[2], px[3], read_ok ? 1 : 0);
+                ++s_afr_diag_count;
+            }
             const int eyes_to_update[2] = {eye_index, 1 - eye_index};
             const int update_count = eyes_[1 - eye_index].has_submitted_once ? 1 : 2;
             bool afr_ok = true;

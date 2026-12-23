@@ -1518,9 +1518,9 @@ IDXGISwapChain* g_present_swapchain = nullptr;  // identity only, never derefere
 ID3D11Device* g_present_device = nullptr;       // identity only
 HWND g_present_hwnd = nullptr;
 
-void StopVrSubmission(const char* why) {
+void StopVrSubmission(const char* why, bool on_render_thread = true) {
     if (g_xr_submit_stopped.exchange(true)) return;
-    g_xr.StopForShutdown(why);
+    g_xr.StopForShutdown(why, on_render_thread);
     g_active_swapchain = nullptr;
     g_dual_left_captured = false;
     g_dual_ready = false;
