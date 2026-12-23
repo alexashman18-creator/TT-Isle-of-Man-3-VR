@@ -55,6 +55,9 @@ std::mutex g_pose_mutex;
 std::atomic<bool> g_vr_camera_enabled{true};
 std::atomic<bool> g_override_proj{true};
 std::atomic<bool> g_recenter_requested{true};  // Auto-center on first valid HMD pose
+std::atomic<bool> g_focus_requested{false};
+std::atomic<bool> g_main_view_rendered_this_frame{false};
+HWND g_game_hwnd = nullptr;
 
 Quat g_ref_inv_yaw{0.0f, 0.0f, 0.0f, 1.0f};
 Vec3 g_ref_pos{0.0f, 0.0f, 0.0f};
@@ -64,6 +67,8 @@ std::uint64_t g_frame_counter = 0;
 int g_rendered_eye = 0;
 EyePoseState g_rendered_pose{};
 bool g_logged_proj_once = false;
+bool g_logged_applied_proj_once = false;
+bool g_was_cinema_mode = false;
 ULONGLONG g_last_log_tick = 0;
 
 bool g_prev_recenter = false;
@@ -102,6 +107,7 @@ void PollHotkeys() {
 
     if (rec && !g_prev_recenter) {
         g_recenter_requested.store(true);
+        g_focus_requested.store(true);
         Log::Line("[hotkey] Recenter requested");
     }
     if (trk && !g_prev_tracking_toggle) {
@@ -258,6 +264,14 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
         ApplyOpenXrFovToProjection(proj,
                                    views[eye].fov.angleLeft, views[eye].fov.angleRight,
                                    views[eye].fov.angleUp, views[eye].fov.angleDown);
+        if (!g_logged_applied_proj_once) {
+            g_logged_applied_proj_once = true;
+            Log::Line("[vr] Applied OpenXR projection matrix (eye=%s):", eye == 0 ? "L" : "R");
+            for (int r = 0; r < 4; ++r) {
+                Log::Line("  P'[%d] = %.5f  %.5f  %.5f  %.5f", r,
+                          proj[r*4+0], proj[r*4+1], proj[r*4+2], proj[r*4+3]);
+            }
+        }
     }
 
     float view_mat[16]{};
@@ -271,6 +285,7 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
     }
     g_rebuild_frustum(reinterpret_cast<void*>(view_addr));
 
+    g_main_view_rendered_this_frame.store(true);
     {
         std::lock_guard<std::mutex> lk(g_pose_mutex);
         g_rendered_eye = eye;
@@ -333,11 +348,44 @@ void __fastcall ActorSetWorldMatrixDetour(void* actor, const float* matrix) {
     g_orig_actor_set_world_matrix(actor, carried);
 }
 
+void EnsureGameWindowFocus(const char* reason) {
+    if (!g_game_hwnd || !IsWindow(g_game_hwnd)) return;
+    HWND fg = GetForegroundWindow();
+    if (fg == g_game_hwnd) {
+        Log::Line("[input] Focus (%s): TT3 window already foreground", reason);
+        return;
+    }
+    const DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD cur_tid = GetCurrentThreadId();
+    bool attached = false;
+    if (fg_tid != 0 && fg_tid != cur_tid) {
+        attached = (AttachThreadInput(fg_tid, cur_tid, TRUE) != 0);
+    }
+    AllowSetForegroundWindow(ASFW_ANY);
+    ShowWindow(g_game_hwnd, SW_SHOW);
+    const BOOL ok = SetForegroundWindow(g_game_hwnd);
+    BringWindowToTop(g_game_hwnd);
+    SetFocus(g_game_hwnd);
+    if (attached) {
+        AttachThreadInput(fg_tid, cur_tid, FALSE);
+    }
+    Log::Line("[input] Focus (%s): SetForegroundWindow=%d fg_now_tt3=%d",
+              reason, ok ? 1 : 0, (GetForegroundWindow() == g_game_hwnd) ? 1 : 0);
+}
+
 HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
     if (t_in_present || !g_cfg.enabled) {
         return g_orig_present(pSwapChain, SyncInterval, Flags);
     }
     t_in_present = true;
+
+    if (!g_game_hwnd) {
+        DXGI_SWAP_CHAIN_DESC scd{};
+        if (SUCCEEDED(pSwapChain->GetDesc(&scd)) && scd.OutputWindow) {
+            g_game_hwnd = scd.OutputWindow;
+            Log::Line("[input] Captured TT3 OutputWindow HWND=%p", static_cast<void*>(g_game_hwnd));
+        }
+    }
 
     if (!g_xr.IsInitialized()) {
         ID3D11Device* dev = nullptr;
@@ -355,7 +403,20 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
     UINT effective_sync = SyncInterval;
     if (g_xr.IsInitialized()) {
         g_xr.PollEvents();
+        if (g_xr.ConsumeFocusJustEntered()) {
+            EnsureGameWindowFocus("xr_focused");
+        }
+        if (g_focus_requested.exchange(false)) {
+            EnsureGameWindowFocus("recenter");
+        }
         if (g_xr.IsSessionRunning()) {
+            const bool rendered_3d = g_main_view_rendered_this_frame.exchange(false);
+            const bool use_cinema = !g_vr_camera_enabled.load() || !rendered_3d;
+            if (use_cinema != g_was_cinema_mode) {
+                g_was_cinema_mode = use_cinema;
+                Log::Line("[vr] Display layer -> %s",
+                          use_cinema ? "Cinema Quad (16:9 menu/2D)" : "Stereo 3D Projection");
+            }
             ID3D11Texture2D* bb = nullptr;
             if (SUCCEEDED(pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) && bb) {
                 int eye = 0;
@@ -365,7 +426,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     eye = g_rendered_eye;
                     pose = g_rendered_pose;
                 }
-                g_xr.SubmitEyeAndEndFrame(bb, eye, pose);
+                g_xr.SubmitEyeAndEndFrame(bb, eye, pose, use_cinema);
                 bb->Release();
             }
             if (g_cfg.disable_game_vsync) {

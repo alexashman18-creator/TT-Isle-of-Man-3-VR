@@ -36,12 +36,14 @@ public:
     bool IsSessionRunning() const { return session_running_; }
 
     void PollEvents();
+    bool ConsumeFocusJustEntered();
 
     // Copies/blits backbuffer into eye_index (0=Left, 1=Right) OpenXR swapchain,
     // records the pose/fov it was rendered with, and submits a stereo frame to OpenXR.
     bool SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                               int eye_index,
-                              const EyePoseState& rendered_eye);
+                              const EyePoseState& rendered_eye,
+                              bool use_cinema_quad = false);
 
     // Latest predicted poses/FOVs for the next game frame.
     bool GetLatestViews(EyePoseState out_views[2]) const;
@@ -108,6 +110,7 @@ private:
     EyePoseState latest_views_[2]{};
     bool initialized_ = false;
     bool session_running_ = false;
+    bool focus_just_entered_ = false;
     bool failed_permanently_ = false;
 
     // Blit pipeline resources
