@@ -175,6 +175,33 @@ thread_local std::uintptr_t t_placing_helmet = 0;
 thread_local bool t_in_present = false;
 thread_local bool t_in_device_reset = false;
 
+// Device-reset tracking. A runtime PlayAll DeviceReset while a level is rendering crashed the
+// game (23 Dec, TT3.exe+0xC24C0B null read inside DeferredRenderLoop::Render), so the default
+// keeps the VR render size from startup and never asks for a reset mid-game. While a reset is
+// pending or running, and for a few frames after it, our render detours pass straight through.
+std::atomic<bool> g_reset_pending{false};
+std::atomic<ULONGLONG> g_reset_pending_tick{0};
+std::atomic<std::uint64_t> g_last_reset_end_frame{0};
+std::atomic<bool> g_reset_ever_completed{false};
+std::atomic<int> g_detect_loading_active{-1};
+constexpr std::uint64_t kPostResetSettleFrames = 8;
+
+bool ResetBusy() {
+    if (t_in_device_reset) return true;
+    if (g_reset_pending.load()) {
+        // Don't stay "pending" forever if the engine never performed the reset.
+        if (GetTickCount64() - g_reset_pending_tick.load() < 3000) return true;
+        g_reset_pending.store(false);
+    }
+    return false;
+}
+
+bool DualStereoSettled() {
+    if (ResetBusy()) return false;
+    if (!g_reset_ever_completed.load()) return true;
+    return g_frame_counter >= g_last_reset_end_frame.load() + kPostResetSettleFrames;
+}
+
 bool ComputeTargetVrRenderSize(int& out_w, int& out_h) {
     if (!g_cfg.force_vr_resolution) return false;
     int w = 0;
@@ -199,14 +226,24 @@ int __fastcall Dx11DeviceResetWindowDetour(void* video_device, void* win32_windo
     t_in_device_reset = true;
     const int res = g_orig_dx11_device_reset_window(video_device, win32_window);
     t_in_device_reset = false;
+    g_last_reset_end_frame.store(g_frame_counter);
+    g_reset_ever_completed.store(true);
+    g_reset_pending.store(false);
+    g_dual_ready = false;
+    g_dual_left_captured = false;
+    Log::Line("[vr] PlayAll DeviceReset finished (frame=%llu); mod render passes held back for %llu frames",
+              static_cast<unsigned long long>(g_frame_counter),
+              static_cast<unsigned long long>(kPostResetSettleFrames));
     return res;
 }
 
 void __fastcall GetWindowClientSizeDetour(HWND hwnd, int* out_w, int* out_h) {
     g_orig_get_window_client_size(hwnd, out_w, out_h);
     if (!t_in_device_reset || !g_cfg.force_vr_resolution || !out_w || !out_h) return;
-    // Cinema (logos, intros, menus, replays): keep the game's own desktop resolution.
-    if (!g_vr_camera_enabled.load()) return;
+    // CinemaResolution=desktop (legacy): keep the game's desktop resolution while in cinema.
+    // Default CinemaResolution=vr: force the VR render size on every reset from startup, so the
+    // resolution never changes mid-game.
+    if (g_cfg.cinema_resolution == 1 && !g_vr_camera_enabled.load()) return;
     if (*out_w < 640 || *out_h < 480) return;
     int target_w = 0, target_h = 0;
     if (!ComputeTargetVrRenderSize(target_w, target_h)) return;
@@ -503,6 +540,7 @@ bool DetectGameplayState(const char*& out_reason) {
         if (SafeRead(d.pa_engine + g_offsets.engine_loading_screen, d.loading) && d.loading != 0) {
             std::uint8_t la = 0;
             if (SafeRead(d.loading + g_offsets.loading_screen_active, la)) d.loading_active = la;
+            g_detect_loading_active.store(d.loading_active);
         }
     }
     {
@@ -858,7 +896,7 @@ void __fastcall RenderGBufferDetour(void* self, void* rl, const void* rci, const
         Log::Line("[trace] RenderGBuffer#%d enter (vis_mode=%p in_drl=%d fov=%d)",
                   n, vis_mode, t_in_drl_pass ? 1 : 0, g_cfg.foveated_mode);
     }
-    if (t_in_drl_pass && g_vr_camera_enabled.load() && g_cfg.foveated_mode > 0 && g_foveated.IsAvailable()) {
+    if (t_in_drl_pass && !ResetBusy() && g_vr_camera_enabled.load() && g_cfg.foveated_mode > 0 && g_foveated.IsAvailable()) {
         FlushPlayAllRenderLayer();
         const int eye = (t_current_eye == 1) ? 1 : 0;
         const XrFovf& fov = g_dual_views[eye].valid ? g_dual_views[eye].fov : g_rendered_pose.fov;
@@ -989,6 +1027,7 @@ void __fastcall HudRendererRenderDetour(void* self, void* rt, void* list, void* 
                   n, flags, b ? 1 : 0, g_cfg.hud_mode);
     }
     const bool want_sep = g_vr_camera_enabled.load()
+                       && !ResetBusy()
                        && g_cfg.hud_mode != 2
                        && ((flags & 0x20) != 0)
                        && !b
@@ -1139,6 +1178,11 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
     g_orig_init_from_camera(view, camera, viewport, offset);
 
     if (!g_xr.IsSessionRunning()) return;
+    if (ResetBusy()) {
+        g_dual_ready = false;
+        g_dual_left_captured = false;
+        return;
+    }
 
     const auto view_addr = reinterpret_cast<std::uintptr_t>(view);
     const auto cam_addr = reinterpret_cast<std::uintptr_t>(camera);
@@ -1230,10 +1274,18 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     g_hud_cleared_this_frame = false;
     g_hud_captured_this_frame = false;
 
+    if (ResetBusy()) {
+        g_dual_ready = false;
+        g_dual_left_captured = false;
+        g_orig_drl_render(render_loop, render_desc);
+        return;
+    }
+
     const bool do_dual = (g_cfg.stereo_mode == 1)
                       && g_vr_camera_enabled.load()
                       && g_xr.IsSessionRunning()
                       && g_dual_ready
+                      && DualStereoSettled()
                       && (g_dual_view_ptr != 0)
                       && (g_active_swapchain != nullptr);
 
@@ -1678,8 +1730,49 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     eye = g_rendered_eye;
                     pose = g_rendered_pose;
                 }
-                if (g_cfg.force_vr_resolution) {
-                    // VR render resolution only while stereo VR is active; cinema uses the desktop size.
+                if (g_cfg.force_vr_resolution && g_cfg.cinema_resolution == 0) {
+                    // CinemaResolution=vr (default): the VR render size is forced from startup in every
+                    // DeviceReset. Only if the backbuffer is still not at that size (e.g. OpenXR came up
+                    // after the startup reset) ask for a reset, and only while NOT riding in stereo VR
+                    // (cinema / menus / loading), never with dual stereo active.
+                    static ULONGLONG last_reset_req = 0;
+                    static bool logged_skip_in_vr = false;
+                    D3D11_TEXTURE2D_DESC bbd{};
+                    bb->GetDesc(&bbd);
+                    int target_w = 0, target_h = 0;
+                    if (ComputeTargetVrRenderSize(target_w, target_h) && bbd.Width > 640) {
+                        const bool is_vr_size = static_cast<int>(bbd.Width) == target_w && static_cast<int>(bbd.Height) == target_h;
+                        if (is_vr_size) {
+                            g_vr_resize_triggered.store(true);
+                        } else {
+                            const bool safe_point = use_cinema || !g_vr_camera_enabled.load()
+                                                 || g_detect_loading_active.load() > 0;
+                            const ULONGLONG now_rs = GetTickCount64();
+                            if (!safe_point) {
+                                if (!logged_skip_in_vr) {
+                                    logged_skip_in_vr = true;
+                                    Log::Line("[vr] Backbuffer %ux%u differs from VR target %dx%d during stereo VR; not resizing mid-ride",
+                                              bbd.Width, bbd.Height, target_w, target_h);
+                                }
+                            } else if ((last_reset_req == 0 || now_rs - last_reset_req > 2000)
+                                       && g_get_video_device && g_set_device_reset_needed && !ResetBusy()) {
+                                void* vdev = g_get_video_device();
+                                if (vdev) {
+                                    last_reset_req = now_rs;
+                                    g_dual_ready = false;
+                                    g_dual_left_captured = false;
+                                    g_reset_pending_tick.store(now_rs);
+                                    g_reset_pending.store(true);
+                                    Log::Line("[vr] Triggering PlayAll DeviceReset (safe point, cinema=%d loading=%d): backbuffer %ux%u, VR target %dx%d",
+                                              use_cinema ? 1 : 0, g_detect_loading_active.load(), bbd.Width, bbd.Height, target_w, target_h);
+                                    g_set_device_reset_needed(vdev, nullptr);
+                                }
+                            }
+                        }
+                    }
+                } else if (g_cfg.force_vr_resolution) {
+                    // CinemaResolution=desktop (legacy 4a704df): desktop size in cinema, VR size in stereo.
+                    // Kept only as an opt-in; the runtime resize crashed on 23 Dec.
                     static bool applied_vr_res = false;
                     static ULONGLONG last_reset_req = 0;
                     const bool want_vr_res = g_vr_camera_enabled.load() && !use_cinema;
@@ -1699,7 +1792,6 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                             if (is_vr_size) g_vr_resize_triggered.store(true);
                             else need_reset = true;
                         } else if (is_vr_size && target_w != target_h) {
-                            // Back in cinema but still at the (non-16:9) VR eye size: restore desktop size.
                             need_reset = true;
                         }
                         if (need_reset && (last_reset_req == 0 || now_rs - last_reset_req > 2000)
@@ -1708,6 +1800,10 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                             if (vdev) {
                                 last_reset_req = now_rs;
                                 g_vr_resize_triggered.store(true);
+                                g_dual_ready = false;
+                                g_dual_left_captured = false;
+                                g_reset_pending_tick.store(now_rs);
+                                g_reset_pending.store(true);
                                 Log::Line("[vr] Triggering PlayAll DeviceReset (%s): backbuffer %ux%u, VR target %dx%d",
                                           want_vr_res ? "enter VR" : "back to cinema", bbd.Width, bbd.Height, target_w, target_h);
                                 g_set_device_reset_needed(vdev, nullptr);
@@ -1718,7 +1814,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                 if (g_foveated.IsActive() && g_xr.Context()) {
                     g_foveated.EndScenePass(g_xr.Context());  // never blit with VRS bound
                 }
-                const bool submit_dual = (!use_cinema && g_cfg.stereo_mode == 1 && g_dual_left_captured);
+                const bool submit_dual = (!use_cinema && g_cfg.stereo_mode == 1 && g_dual_left_captured && DualStereoSettled());
                 if (trace_p < 5) {
                     Log::Line("[trace] Present#%d submitting (dual=%d cinema=%d hud=%d hands=%d)",
                               trace_p, submit_dual ? 1 : 0, use_cinema ? 1 : 0, hud_ptr ? 1 : 0,
@@ -1834,6 +1930,9 @@ DWORD WINAPI InitThread(LPVOID) {
               g_cfg.seat_offset_forward, g_cfg.seat_offset_up, g_cfg.seat_offset_right,
               g_cfg.force_vr_resolution ? 1 : 0, g_cfg.render_scale,
               g_cfg.fxaa_enabled ? 1 : 0, g_cfg.sharpen_strength);
+    g_xr.SetCinemaCrop16x9(g_cfg.cinema_fit == 0);
+    Log::Line("[config] CinemaResolution=%s CinemaFit=%s (vr = VR render size from startup, no mid-game resize)",
+              g_cfg.cinema_resolution == 1 ? "desktop" : "vr", g_cfg.cinema_fit == 1 ? "aspect" : "crop");
     Log::Line("[config] Controller=%d Slot=%d OverrideReal=%d Haptics=%.2f LeanTurn=%d Handlebar=%d TwistThr=%d",
               g_cfg.controller_enabled ? 1 : 0, g_cfg.controller_slot,
               g_cfg.controller_override_real_pad ? 1 : 0, g_cfg.haptics_intensity,

@@ -129,6 +129,8 @@ public:
 
     // Queue haptic rumble amplitudes (0.0..1.0) for left & right Touch controllers.
     void SetHapticRumble(float left_amp, float right_amp);
+    // Cinema: true = show the centre 16:9 band of a tall (VR-sized) backbuffer; false = whole frame pillarboxed.
+    void SetCinemaCrop16x9(bool crop) { cinema_crop_16x9_ = crop; }
 
     uint32_t RecommendedWidth() const { return rec_width_; }
     uint32_t RecommendedHeight() const { return rec_height_; }
@@ -262,6 +264,7 @@ private:
     uint32_t hud_h_ = 0;
 
     // Dedicated 16:9 cinema quad swapchain (menus, logos, intros, replays)
+    bool cinema_crop_16x9_ = true;
     static constexpr uint32_t kCinemaWidth = 1920;
     static constexpr uint32_t kCinemaHeight = 1080;
     XrSwapchain cinema_sc_ = XR_NULL_HANDLE;

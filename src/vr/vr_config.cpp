@@ -201,6 +201,14 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.disable_game_vsync = ReadIntHexOrDec(L"VR", L"DisableGameVSync", 1, p) != 0;
 
     c.force_vr_resolution = ReadIntHexOrDec(L"VR", L"ForceVrResolution", 1, p) != 0;
+    {
+        std::string cr = ReadStr(L"VR", L"CinemaResolution", "vr", p);
+        for (auto& ch : cr) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        c.cinema_resolution = (cr == "desktop") ? 1 : 0;
+        std::string cf = ReadStr(L"VR", L"CinemaFit", "crop", p);
+        for (auto& ch : cf) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        c.cinema_fit = (cf == "aspect") ? 1 : 0;
+    }
     c.render_scale = std::clamp(ReadFloat(L"VR", L"RenderScale", 1.0f, p), 0.5f, 1.5f);
     c.render_width = std::clamp(ReadIntHexOrDec(L"VR", L"RenderWidth", 0, p), 0, 4096);
     c.render_height = std::clamp(ReadIntHexOrDec(L"VR", L"RenderHeight", 0, p), 0, 4096);

@@ -26,6 +26,11 @@ struct VrConfig {
 
     // Resolution & image clarity (VR sharpness)
     bool force_vr_resolution = true;
+    // CinemaResolution: 0 = vr (default, safe): VR render resolution forced from startup, never resized
+    // mid-game; cinema shows the centre 16:9 band. 1 = desktop: desktop size in cinema and a runtime
+    // resize when VR starts (4a704df behaviour) - that resize crashed on 23 Dec.
+    int cinema_resolution = 0;
+    int cinema_fit = 0;                  // CinemaFit: 0 = crop (centre 16:9 band), 1 = aspect (whole frame, pillarboxed)
     float render_scale = 1.0f;
     int render_width = 0;
     int render_height = 0;

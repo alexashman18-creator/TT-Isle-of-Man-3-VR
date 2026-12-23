@@ -38,7 +38,9 @@ cbuffer BlitParams : register(b0) {
     float fxaaEnabled;
     float vignetteStrength;
     float hudAlphaMode;
-    float2 _pad0;
+    float2 uvScale;  // cinema crop: uv' = uv * uvScale + uvOffset (0 = identity)
+    float2 uvOffset;
+    float2 _pad1;
 };
 
 float3 ToPerceptual(float3 c) {
@@ -59,6 +61,7 @@ float3 SamplePerceptual(float2 uv) {
 }
 
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    if (uvScale.x > 0.0) uv = uv * uvScale + uvOffset;
     if (hudAlphaMode > 0.5) {
         float4 c = srcTex.Sample(srcSamp, uv);
         float lumAlpha = saturate(max(c.r, max(c.g, c.b)) * 4.0);
@@ -354,7 +357,7 @@ bool OpenXrD3D11::CreateBlitPipeline() {
     device_->CreateBlendState(&bd, &blit_bs_);
 
     D3D11_BUFFER_DESC cbd{};
-    cbd.ByteWidth = 32;
+    cbd.ByteWidth = 48;
     cbd.Usage = D3D11_USAGE_DEFAULT;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     device_->CreateBuffer(&cbd, nullptr, &blit_cb_);
@@ -983,6 +986,7 @@ bool OpenXrD3D11::BlitSrvToRtv(ID3D11ShaderResourceView* src_srv, uint32_t src_w
         float hud_alpha;
         float pad0;
         float pad1;
+        float sx, sy, ox, oy;
     } params{
         src_w > 0 ? (1.0f / static_cast<float>(src_w)) : (1.0f / 2560.0f),
         src_h > 0 ? (1.0f / static_cast<float>(src_h)) : (1.0f / 1440.0f),
@@ -992,6 +996,7 @@ bool OpenXrD3D11::BlitSrvToRtv(ID3D11ShaderResourceView* src_srv, uint32_t src_w
         hud_alpha_mode ? 1.0f : 0.0f,
         0.0f,
         0.0f,
+        0.0f, 0.0f, 0.0f, 0.0f,
     };
     context_->UpdateSubresource(blit_cb_, 0, nullptr, &params, 0, 0);
 
@@ -1446,14 +1451,23 @@ bool OpenXrD3D11::BlitCinemaLetterbox(ID3D11Texture2D* backbuffer, ID3D11RenderT
     const float dh = static_cast<float>(kCinemaHeight);
     const float src_aspect = (copy_w_ > 0 && copy_h_ > 0)
         ? static_cast<float>(copy_w_) / static_cast<float>(copy_h_) : (16.0f / 9.0f);
+    // Tall VR-sized backbuffer (e.g. 2688x2880): the game renders it aspect-correct with a wider
+    // vertical FOV, so the centre 16:9 band is the normal 16:9 picture.
+    const bool crop = cinema_crop_16x9_ && src_aspect < (16.0f / 9.0f) - 0.01f;
+    const float crop_frac = crop ? src_aspect / (16.0f / 9.0f) : 1.0f;
+    if (crop) {
+        // cropped source is 16:9 -> fills the cinema image (vw/vh set below)
+    }
     float vw = dw, vh = dh;
-    if (src_aspect > dw / dh) {
+    if (crop) {
+        vw = dw; vh = dh;              // centre 16:9 band fills the cinema image
+    } else if (src_aspect > dw / dh) {
         vh = dw / src_aspect;          // wider than 16:9 -> bars top/bottom
     } else {
         vw = dh * src_aspect;          // taller than 16:9 -> bars left/right
     }
-    const float vx = 0.5f * (dw - vw);
-    const float vy = 0.5f * (dh - vh);
+    const float vx = crop ? 0.0f : 0.5f * (dw - vw);
+    const float vy = crop ? 0.0f : 0.5f * (dh - vh);
 
     // Save state
     ID3D11RenderTargetView* p_rtv = nullptr;
@@ -1503,9 +1517,10 @@ bool OpenXrD3D11::BlitCinemaLetterbox(ID3D11Texture2D* backbuffer, ID3D11RenderT
     context_->GSSetShader(nullptr, nullptr, 0);
     context_->HSSetShader(nullptr, nullptr, 0);
     context_->DSSetShader(nullptr, nullptr, 0);
-    struct P { float tx, ty, sh, fx, vg, ha, p0, p1; } params{
+    struct P { float tx, ty, sh, fx, vg, ha, sx, sy, ox, oy, q0, q1; } params{
         1.0f / static_cast<float>(copy_w_ ? copy_w_ : 1), 1.0f / static_cast<float>(copy_h_ ? copy_h_ : 1),
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        0.0f, 0.0f, 0.0f, 0.0f,
+        crop ? 1.0f : 0.0f, crop ? crop_frac : 0.0f, 0.0f, crop ? 0.5f * (1.0f - crop_frac) : 0.0f, 0.0f, 0.0f};
     context_->UpdateSubresource(blit_cb_, 0, nullptr, &params, 0, 0);
     context_->PSSetShader(blit_ps_, nullptr, 0);
     context_->PSSetConstantBuffers(0, 1, &blit_cb_);
