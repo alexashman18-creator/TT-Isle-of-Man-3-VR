@@ -403,8 +403,20 @@ struct DetectInputs {
     int cinema_level = 0;       // ENTRY / INTROMOVIE / MAIN / empty level name
     int helmet_recent = 0;      // HelmetPlacement ran within the last 0.5 s
     int helmet_required = 0;    // helmet signal confirmed to fire while riding (fallback-safe)
+    int gbuf_recent = 0;        // RenderGBuffer ran within the last 0.25 s
+    int drl_passes = 0;         // RenderPass pool count after DeferredRenderLoop::Render
+    int scene_frames = 0;       // consecutive frames with RenderGBuffer + >= 30 passes
 };
 std::atomic<ULONGLONG> g_last_helmet_tick{0};
+std::atomic<ULONGLONG> g_last_gbuffer_tick{0};
+std::atomic<bool> g_gbuffer_seen_this_frame{false};
+std::atomic<std::uint16_t> g_last_drl_pass_count{0};
+std::atomic<int> g_consecutive_scene_frames{0};
+// Mid-frame RenderLayerDX11::Flush / immediate-context D3D11 calls race NVIDIA's D3D11
+// driver worker threads (nvwgf2umx.dll). Keep all mod D3D11 work strictly inside Present
+// and use safe single-pass AFR stereo until a driver-safe mid-frame sync path is proven.
+constexpr bool kAllowUnsafeMidFrameDual = false;
+constexpr bool kAllowUnsafeMidFrameD3D = false;
 bool g_helmet_seen_while_riding = false;
 DetectInputs g_det{};
 std::uintptr_t g_last_main_view_cam = 0;
@@ -578,6 +590,18 @@ bool DetectGameplayState(const char*& out_reason) {
     d.cinema_level = LevelIsCinemaOnly(d.level_name) ? 1 : 0;
     if (d.cinema_level) fail(d.level_name[0] ? "cinema_level" : "no_level");
 
+    // Require real 3D scene rendering (RenderGBuffer active + >= 30 render passes for 60
+    // consecutive frames) so pre-race videos and black loading transitions never trigger VR.
+    {
+        const ULONGLONG gbt = g_last_gbuffer_tick.load();
+        d.gbuf_recent = (gbt != 0 && now - gbt < 250) ? 1 : 0;
+        d.drl_passes = static_cast<int>(g_last_drl_pass_count.load());
+        d.scene_frames = g_consecutive_scene_frames.load();
+        if (!d.gbuf_recent || d.drl_passes < 30 || d.scene_frames < 60) {
+            fail("non_scene_or_video");
+        }
+    }
+
     // HelmetPlacement recency: only enforced once the hook has been seen firing while all the
     // other riding signals were true, so if it never fires while riding it can never block VR.
     {
@@ -612,7 +636,7 @@ void LogDetectDiagnostics(bool gameplay, const char* reason, bool changed) {
     last_tick = now;
     Log::Line("[detect] %s riding=%d reason=%s | gui=%p curMenu=%p guiPaused=%d | paEng=%p appPaused=%d loading=%p loadingActive=%d"
               " | players=%d ktuCam=%p playerGfxCam=%p mainViewCam=%p mainViewRecent=%d | auto=%d override=%d vrCam=%d"
-              " | levelName=%s isMainMenu=%d hfsmState=%s signal=%s | cinemaLevel=%d helmetRecent=%d helmetRequired=%d",
+              " | levelName=%s isMainMenu=%d hfsmState=%s signal=%s | cinemaLevel=%d helmetRecent=%d helmetRequired=%d gbufRecent=%d drlPasses=%d sceneFrames=%d",
               changed ? "CHANGE" : "tick",
               gameplay ? 1 : 0, reason,
               reinterpret_cast<void*>(d.gui_mgr), reinterpret_cast<void*>(d.cur_menu), d.gui_paused,
@@ -625,7 +649,7 @@ void LogDetectDiagnostics(bool gameplay, const char* reason, bool changed) {
               d.level_name[0] ? d.level_name : "-", d.is_main_menu,
               d.hfsm_ok ? d.hfsm_state : "-",
               g_cfg.auto_switch_signal == 1 ? "hfsm" : (g_cfg.auto_switch_signal == 2 ? "both" : "level"),
-              d.cinema_level, d.helmet_recent, d.helmet_required);
+              d.cinema_level, d.helmet_recent, d.helmet_required, d.gbuf_recent, d.drl_passes, d.scene_frames);
 }
 
 void SetVrCameraEnabled(bool on, const char* why) {
@@ -662,7 +686,7 @@ void UpdateAutoSwitch() {
         candidate_since = now;
     }
     if (candidate != stable) {
-        const ULONGLONG need = candidate ? 1500 : 150;  // enter VR after 1.5 s stable riding, leave after 150 ms
+        const ULONGLONG need = candidate ? 3000 : 150;  // enter VR after 3.0 s stable 3D riding, leave after 150 ms
         if (now - candidate_since >= need) {
             stable = candidate;
             changed = true;
@@ -913,19 +937,12 @@ void STDMETHODCALLTYPE OMSetRenderTargetsDetour(ID3D11DeviceContext* ctx,
 }
 
 void __fastcall RenderGBufferDetour(void* self, void* rl, const void* rci, const void* vis_mode, bool b) {
+    g_last_gbuffer_tick.store(GetTickCount64());
+    g_gbuffer_seen_this_frame.store(true);
     const int n = g_trace_gbuffer_n.fetch_add(1);
     if (n < 3) {
         Log::Line("[trace] RenderGBuffer#%d enter (vis_mode=%p in_drl=%d fov=%d)",
                   n, vis_mode, t_in_drl_pass ? 1 : 0, g_cfg.foveated_mode);
-    }
-    if (t_in_drl_pass && !ResetBusy() && g_vr_camera_enabled.load() && g_cfg.foveated_mode > 0 && g_foveated.IsAvailable()) {
-        FlushPlayAllRenderLayer();
-        const int eye = (t_current_eye == 1) ? 1 : 0;
-        const XrFovf& fov = g_dual_views[eye].valid ? g_dual_views[eye].fov : g_rendered_pose.fov;
-        const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
-        const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
-        g_foveated.BeginScenePass(g_xr.Context(), eye, bw, bh, fov,
-                                  g_cfg.foveated_mode, g_cfg.foveated_inner_radius);
     }
     g_orig_render_gbuffer(self, rl, rci, vis_mode, b);
     if (n < 3) {
@@ -952,8 +969,14 @@ void __fastcall HudRendererRenderDetour(void* self, void* rt, void* list, void* 
                                         void* ctx, const void* cam_desc, int flags, bool b);
 
 void SyncFeatureHooks(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
-    // 1. NVAPI VRS Foveated Rendering (inert unless Foveated != off)
-    const bool want_vrs = (g_cfg.foveated_mode > 0);
+    // 1. NVAPI VRS Foveated Rendering (held off when kAllowUnsafeMidFrameD3D=false to avoid
+    // racing NVIDIA's D3D11 driver worker threads during PlayAll deferred command recording).
+    static bool s_logged_midframe_vrs_off = false;
+    if (!kAllowUnsafeMidFrameD3D && g_cfg.foveated_mode > 0 && !s_logged_midframe_vrs_off) {
+        s_logged_midframe_vrs_off = true;
+        Log::Line("[foveated] Mid-frame VRS hook held off for D3D11 driver thread safety");
+    }
+    const bool want_vrs = kAllowUnsafeMidFrameD3D && (g_cfg.foveated_mode > 0);
     if (want_vrs && !g_vrs_hooks_enabled && g_game_base != 0) {
         if (!g_foveated_init_attempted && dev) {
             g_foveated_init_attempted = true;
@@ -991,8 +1014,14 @@ void SyncFeatureHooks(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
         Log::Line("[foveated] Disabled VRS pass hooks");
     }
 
-    // 2. Separated HUD Quad (inert unless HudMode != game)
-    const bool want_hud = (g_cfg.hud_mode != 2);
+    // 2. Separated HUD Quad (held off when kAllowUnsafeMidFrameD3D=false to avoid mid-frame
+    // RenderLayerDX11::Flush and OMSetRenderTargets races on NVIDIA D3D11 driver threads).
+    static bool s_logged_midframe_hud_off = false;
+    if (!kAllowUnsafeMidFrameD3D && g_cfg.hud_mode != 2 && !s_logged_midframe_hud_off) {
+        s_logged_midframe_hud_off = true;
+        Log::Line("[hud] Mid-frame separated HUD hook held off for D3D11 driver thread safety (rendering game HUD normally)");
+    }
+    const bool want_hud = kAllowUnsafeMidFrameD3D && (g_cfg.hud_mode != 2);
     if (want_hud && (!g_hud_hook_enabled || !g_om_set_rt_hooked) && g_game_base != 0 && ctx) {
         void* hud_target = reinterpret_cast<void*>(g_game_base + g_offsets.hud_renderer_render_rva);
         if (!g_hud_hook_created) {
@@ -1244,7 +1273,12 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
         }
     }
 
-    const bool use_dual = (g_cfg.stereo_mode == 1) && (g_orig_drl_render != nullptr);
+    static bool s_logged_dual_fallback = false;
+    if (!kAllowUnsafeMidFrameDual && g_cfg.stereo_mode == 1 && !s_logged_dual_fallback) {
+        s_logged_dual_fallback = true;
+        Log::Line("[vr] StereoMode=dual -> using safe single-pass AFR stereo (avoids PlayAll 512-pass pool overflow and mid-frame NVIDIA D3D11 driver thread races)");
+    }
+    const bool use_dual = kAllowUnsafeMidFrameDual && (g_cfg.stereo_mode == 1) && (g_orig_drl_render != nullptr);
     const int eye = use_dual ? 0 : static_cast<int>(g_frame_counter & 1u);
 
     ApplyEyeToViewContext(view_addr, clean, orig_proj, views, eye);
@@ -1303,7 +1337,8 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
         return;
     }
 
-    const bool do_dual = (g_cfg.stereo_mode == 1)
+    const bool do_dual = kAllowUnsafeMidFrameDual
+                      && (g_cfg.stereo_mode == 1)
                       && g_vr_camera_enabled.load()
                       && g_xr.IsSessionRunning()
                       && g_dual_ready
@@ -1311,19 +1346,26 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
                       && (render_loop != nullptr)
                       && (render_desc != nullptr)
                       && (g_dual_view_ptr != 0)
-                      && (g_active_swapchain != nullptr);
+                      && (g_active_swapchain != nullptr)
+                      && (g_consecutive_scene_frames.load() >= 60);
 
     if (!do_dual) {
         t_in_drl_pass = true;
         t_current_eye = g_rendered_eye;
         g_orig_drl_render(render_loop, render_desc);
-        if (g_foveated.IsActive()) {
-            FlushPlayAllRenderLayer();
-            g_foveated.EndScenePass(g_xr.Context());
+        const std::uint16_t passes = ReadRenderPassPoolCount();
+        g_last_drl_pass_count.store(passes);
+        const bool had_gbuf = g_gbuffer_seen_this_frame.exchange(false);
+        if (had_gbuf && passes >= 30) {
+            const int prev_n = g_consecutive_scene_frames.load();
+            if (prev_n < 1000) g_consecutive_scene_frames.store(prev_n + 1);
+        } else {
+            g_consecutive_scene_frames.store(0);
         }
         t_in_drl_pass = false;
         if (trace_n < 5) {
-            Log::Line("[trace] DeferredRenderLoop::Render#%d exit (single-pass)", trace_n);
+            Log::Line("[trace] DeferredRenderLoop::Render#%d exit (single-pass, passes=%u gbuf=%d)",
+                      trace_n, static_cast<unsigned>(passes), had_gbuf ? 1 : 0);
         }
         return;
     }
@@ -2053,6 +2095,10 @@ DWORD WINAPI InitThread(LPVOID) {
               reinterpret_cast<void**>(&g_orig_helmet_placement), "HelmetPlacement")) return 0;
     if (!hook(g_offsets.actor_set_world_matrix_rva, reinterpret_cast<void*>(&ActorSetWorldMatrixDetour),
               reinterpret_cast<void**>(&g_orig_actor_set_world_matrix), "Actor::SetWorldMatrix")) return 0;
+    if (!hook(g_offsets.deferred_render_gbuffer_rva, reinterpret_cast<void*>(&RenderGBufferDetour),
+              reinterpret_cast<void**>(&g_orig_render_gbuffer), "DeferredRenderLoop::RenderGBuffer (scene detect)")) {
+        Log::Line("[hook] WARNING: RenderGBuffer scene-detect hook failed");
+    }
     if (!hook(g_offsets.deferred_render_loop_render_rva, reinterpret_cast<void*>(&DeferredRenderLoopRenderDetour),
               reinterpret_cast<void**>(&g_orig_drl_render), "DeferredRenderLoop::Render")) {
         Log::Line("[hook] WARNING: DeferredRenderLoop::Render hook failed; dual-eye stereo will fall back to AFR");
