@@ -67,8 +67,8 @@ bool g_logged_proj_once = false;
 ULONGLONG g_last_log_tick = 0;
 
 bool g_prev_recenter = false;
-bool g_prev_f11 = false;
-bool g_prev_f12 = false;
+bool g_prev_tracking_toggle = false;
+bool g_prev_projection_toggle = false;
 
 thread_local std::uintptr_t t_renderer = 0;
 thread_local std::uintptr_t t_placing_helmet = 0;
@@ -95,26 +95,28 @@ bool IsTargetGameProcess() {
 
 void PollHotkeys() {
     const bool rec = (GetAsyncKeyState(g_cfg.recenter_key_vk) & 0x8000) != 0;
-    const bool f11 = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
-    const bool f12 = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
+    const int trk_vk = g_cfg.tracking_toggle_key_vk;
+    const int prj_vk = g_cfg.projection_toggle_key_vk;
+    const bool trk = trk_vk > 0 && (GetAsyncKeyState(trk_vk) & 0x8000) != 0;
+    const bool prj = prj_vk > 0 && (GetAsyncKeyState(prj_vk) & 0x8000) != 0;
 
     if (rec && !g_prev_recenter) {
         g_recenter_requested.store(true);
         Log::Line("[hotkey] Recenter requested");
     }
-    if (f11 && !g_prev_f11) {
+    if (trk && !g_prev_tracking_toggle) {
         const bool next = !g_vr_camera_enabled.load();
         g_vr_camera_enabled.store(next);
-        Log::Line("[hotkey] F11 -> VR camera tracking: %s", next ? "ON" : "OFF");
+        Log::Line("[hotkey] Tracking toggle (VK 0x%X) -> VR camera tracking: %s", trk_vk, next ? "ON" : "OFF");
     }
-    if (f12 && !g_prev_f12) {
+    if (prj && !g_prev_projection_toggle) {
         const bool next = !g_override_proj.load();
         g_override_proj.store(next);
-        Log::Line("[hotkey] F12 -> OpenXR projection override: %s", next ? "ON" : "OFF");
+        Log::Line("[hotkey] Projection toggle (VK 0x%X) -> OpenXR projection override: %s", prj_vk, next ? "ON" : "OFF");
     }
     g_prev_recenter = rec;
-    g_prev_f11 = f11;
-    g_prev_f12 = f12;
+    g_prev_tracking_toggle = trk;
+    g_prev_projection_toggle = prj;
 }
 
 bool IsMainView(std::uintptr_t view, std::uintptr_t camera) {

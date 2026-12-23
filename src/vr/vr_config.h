@@ -14,6 +14,8 @@ struct VrConfig {
     bool carry_helmet = true;
     bool disable_game_vsync = true;
     int recenter_key_vk = 0x79;  // VK_F10
+    int tracking_toggle_key_vk = 0x7A;  // VK_F11
+    int projection_toggle_key_vk = 0x78;  // VK_F9 (F12 clashes with Steam screenshots)
     unsigned int log_interval_ms = 2000;
 };
 

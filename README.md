@@ -22,8 +22,8 @@ Place the following beside `TT3.exe`:
 
 ## In-Game Controls
 - **F10** (configurable in `TT3VR.ini`): Recenter VR view (zeros head position and yaw)
-- **F11**: Toggle VR camera tracking ON/OFF
-- **F12**: Toggle OpenXR asymmetric eye projection ON/OFF
+- **F11** (configurable in `TT3VR.ini`, `TrackingToggleKeyVK`): Toggle VR camera tracking ON/OFF
+- **F9** (configurable in `TT3VR.ini`, `ProjectionToggleKeyVK`; was F12, which clashes with Steam screenshots): Toggle OpenXR asymmetric eye projection ON/OFF
 
 Logs write to `TT3VR.log` and settings to `TT3VR.ini` beside `TT3.exe`.
 

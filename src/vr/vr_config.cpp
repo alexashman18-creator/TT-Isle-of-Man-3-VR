@@ -13,7 +13,8 @@ constexpr const char* kDefaultVrIni =
     "; Hotkeys in-game:\n"
     ";   F10 = Recenter VR view (zeros head position and yaw)\n"
     ";   F11 = Toggle VR camera tracking ON/OFF\n"
-    ";   F12 = Toggle OpenXR asymmetric eye projection ON/OFF\n"
+    ";   F9  = Toggle OpenXR asymmetric eye projection ON/OFF\n"
+    "; All three hotkeys are configurable below (Windows virtual-key codes).\n"
     "\n"
     "[VR]\n"
     "Enabled=1\n"
@@ -31,6 +32,10 @@ constexpr const char* kDefaultVrIni =
     "DisableGameVSync=1\n"
     "; Virtual-Key code for recenter (0x79 = F10, 0x24 = Home)\n"
     "RecenterKeyVK=0x79\n"
+    "; Virtual-Key code for VR camera tracking toggle (0x7A = F11)\n"
+    "TrackingToggleKeyVK=0x7A\n"
+    "; Virtual-Key code for projection toggle (0x78 = F9; F12 = 0x7B clashes with Steam screenshots)\n"
+    "ProjectionToggleKeyVK=0x78\n"
     "LogIntervalMs=2000\n";
 
 float ReadFloat(const wchar_t* sec, const wchar_t* key, float def, const wchar_t* path) {
@@ -69,6 +74,8 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.carry_helmet = GetPrivateProfileIntW(L"VR", L"CarryHelmet", 1, ini_path.c_str()) != 0;
     c.disable_game_vsync = GetPrivateProfileIntW(L"VR", L"DisableGameVSync", 1, ini_path.c_str()) != 0;
     c.recenter_key_vk = ReadIntHexOrDec(L"VR", L"RecenterKeyVK", 0x79, ini_path.c_str());
+    c.tracking_toggle_key_vk = ReadIntHexOrDec(L"VR", L"TrackingToggleKeyVK", 0x7A, ini_path.c_str());
+    c.projection_toggle_key_vk = ReadIntHexOrDec(L"VR", L"ProjectionToggleKeyVK", 0x78, ini_path.c_str());
     c.log_interval_ms = GetPrivateProfileIntW(L"VR", L"LogIntervalMs", 2000, ini_path.c_str());
     if (c.log_interval_ms < 250) c.log_interval_ms = 250;
     return c;
