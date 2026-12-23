@@ -253,8 +253,10 @@ private:
     uint32_t hud_w_ = 0;
     uint32_t hud_h_ = 0;
 
-    // 3D Gloved Hands Renderer (Feature 3)
+    // 3D Gloved Hands Renderer (Feature 3, lazily initialized when enabled)
+    bool EnsureHandsRenderer();
     VrHandsRenderer hands_renderer_;
+    bool hands_init_attempted_ = false;
 
     // OpenXR Actions (Oculus Touch / Quest 3)
     bool actions_ready_ = false;

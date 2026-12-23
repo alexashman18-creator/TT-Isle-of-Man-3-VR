@@ -359,7 +359,6 @@ bool OpenXrD3D11::CreateBlitPipeline() {
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     device_->CreateBuffer(&cbd, nullptr, &blit_cb_);
 
-    hands_renderer_.Initialize(device_, context_);
     return blit_vs_ && blit_ps_ && blit_sampler_ && blit_point_sampler_ && blit_rs_ && blit_dss_ && blit_bs_ && blit_cb_;
 }
 
@@ -1315,6 +1314,13 @@ bool OpenXrD3D11::EnsureOverlaySwapchain(uint32_t w, uint32_t h) {
     return true;
 }
 
+bool OpenXrD3D11::EnsureHandsRenderer() {
+    if (hands_renderer_.IsReady()) return true;
+    if (hands_init_attempted_ || !device_ || !context_) return false;
+    hands_init_attempted_ = true;
+    return hands_renderer_.Initialize(device_, context_);
+}
+
 bool OpenXrD3D11::EnsureHudSwapchain(uint32_t w, uint32_t h) {
     if (hud_sc_ != XR_NULL_HANDLE && hud_w_ == w && hud_h_ == h) return true;
     for (auto* rtv : hud_rtvs_) SafeRelease(rtv);
@@ -1553,7 +1559,7 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                             BlitTextureToRtv(backbuffer, eyes_[1].rtvs[img_idx], rec_width_, rec_height_,
                                              fxaa_enabled, sharpen_strength, vignette_strength);
                         }
-                        if (hands_params && hands_params->visible) {
+                        if (hands_params && (hands_params->visible || hands_params->arms_visible) && EnsureHandsRenderer()) {
                             hands_renderer_.RenderToEye(eyes_[e].rtvs[img_idx], rec_width_, rec_height_,
                                                         ep_now.pose, ep_now.fov, *hands_params);
                         }
@@ -1601,7 +1607,7 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                                                    ? left_or_single_pose : latest_views_[e];
                         BlitTextureToRtv(backbuffer, eyes_[e].rtvs[img_idx], rec_width_, rec_height_,
                                          fxaa_enabled, sharpen_strength, vignette_strength);
-                        if (hands_params && hands_params->visible) {
+                        if (hands_params && (hands_params->visible || hands_params->arms_visible) && EnsureHandsRenderer()) {
                             hands_renderer_.RenderToEye(eyes_[e].rtvs[img_idx], rec_width_, rec_height_,
                                                         ep_now.pose, ep_now.fov, *hands_params);
                         }
@@ -1920,6 +1926,7 @@ void OpenXrD3D11::Shutdown() {
     SafeRelease(blit_bs_);
     SafeRelease(blit_cb_);
     hands_renderer_.Shutdown();
+    hands_init_attempted_ = false;
 
     TearDownXr(true, false);
     next_retry_tick_ = 0;
