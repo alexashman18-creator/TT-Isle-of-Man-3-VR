@@ -49,7 +49,6 @@ using Dx11SetDeviceResetNeededFn = void(__fastcall*)(void*, void*);
 using DeferredRenderLoopRenderFn = void(__fastcall*)(void*, void*);
 using RenderLayerFlushFn = void(__fastcall*)(void*, bool);
 using VideoDeviceLockCtxFn = void(__fastcall*)(void* video_device);
-using RenderPostPassFn = void(__fastcall*)(void* render_loop, const void* render_ctx);
 using RenderGBufferFn = void(__fastcall*)(void*, void*, const void*, const void*, bool);
 using ToneMapperRenderFn = void(__fastcall*)(void*, void*, void*, const void*, std::uint16_t, const void*);
 using HudRendererRenderFn = void(__fastcall*)(void*, void*, void*, void*, void*, const void*, int, bool);
@@ -74,8 +73,6 @@ std::uintptr_t g_render_layer_static = 0;
 std::uintptr_t g_render_pass_pool_count_addr = 0;
 VideoDeviceLockCtxFn g_dx11_lock_context = nullptr;
 VideoDeviceLockCtxFn g_dx11_unlock_context = nullptr;
-RenderPostPassFn g_orig_render_motion_blur = nullptr;
-RenderPostPassFn g_orig_render_taa = nullptr;
 std::uintptr_t g_game_context_static = 0;
 std::uintptr_t g_ux_manager_static = 0;
 IDXGISwapChain* g_active_swapchain = nullptr;
@@ -969,16 +966,6 @@ void STDMETHODCALLTYPE OMSetRenderTargetsDetour(ID3D11DeviceContext* ctx,
         g_orig_om_set_rt(ctx, num_views, rtvs, dsv);
     }
     t_in_om_set_rt = false;
-}
-
-void __fastcall RenderMotionBlurDetour(void* self, const void* rc) {
-    if (g_vr_camera_enabled.load() && g_xr.IsSessionRunning()) return;
-    g_orig_render_motion_blur(self, rc);
-}
-
-void __fastcall RenderTaaDetour(void* self, const void* rc) {
-    if (g_vr_camera_enabled.load() && g_xr.IsSessionRunning()) return;
-    g_orig_render_taa(self, rc);
 }
 
 void __fastcall RenderGBufferDetour(void* self, void* rl, const void* rci, const void* vis_mode, bool b) {
@@ -2165,10 +2152,6 @@ DWORD WINAPI InitThread(LPVOID) {
               reinterpret_cast<void**>(&g_orig_render_gbuffer), "DeferredRenderLoop::RenderGBuffer (scene detect)")) {
         Log::Line("[hook] WARNING: RenderGBuffer scene-detect hook failed");
     }
-    hook(g_offsets.render_motion_blur_rva, reinterpret_cast<void*>(&RenderMotionBlurDetour),
-         reinterpret_cast<void**>(&g_orig_render_motion_blur), "RenderLoop::RenderMotionBlur (VR skip)");
-    hook(g_offsets.render_taa_rva, reinterpret_cast<void*>(&RenderTaaDetour),
-         reinterpret_cast<void**>(&g_orig_render_taa), "RenderLoop::RenderTAA (VR skip)");
     if (!hook(g_offsets.deferred_render_loop_render_rva, reinterpret_cast<void*>(&DeferredRenderLoopRenderDetour),
               reinterpret_cast<void**>(&g_orig_drl_render), "DeferredRenderLoop::Render")) {
         Log::Line("[hook] WARNING: DeferredRenderLoop::Render hook failed; dual-eye stereo will fall back to AFR");
