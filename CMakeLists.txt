@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(TT3VR VERSION 0.2.0 LANGUAGES C CXX)
+project(TT3VR VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,12 +26,14 @@ add_library(TT3VRTest SHARED
 target_include_directories(TT3VRTest PRIVATE src)
 target_link_libraries(TT3VRTest PRIVATE minhook)
 
-# Phase 2: Native OpenXR + DX11 VR mod
+# Phase 2+: Native OpenXR + DX11 VR mod
 add_library(TT3VR SHARED
     src/vr/vr_dllmain.cpp
     src/logging.cpp
     src/vr/vr_config.cpp
     src/vr/openxr_d3d11.cpp
+    src/vr/vr_input.cpp
+    src/vr/vr_menu.cpp
     src/vr/vr_mod.cpp
 )
 target_include_directories(TT3VR PRIVATE src extern/openxr/include)

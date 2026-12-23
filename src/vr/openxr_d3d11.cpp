@@ -399,6 +399,25 @@ bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, 
     LOAD_XR(xrLocateViews, pfn_locate_views_);
 #undef LOAD_XR
 
+#define LOAD_XR_OPT(name, member) \
+    pfn_get_proc_(instance_, #name, reinterpret_cast<PFN_xrVoidFunction*>(&member))
+    LOAD_XR_OPT(xrStringToPath, pfn_string_to_path_);
+    LOAD_XR_OPT(xrCreateActionSet, pfn_create_action_set_);
+    LOAD_XR_OPT(xrDestroyActionSet, pfn_destroy_action_set_);
+    LOAD_XR_OPT(xrCreateAction, pfn_create_action_);
+    LOAD_XR_OPT(xrDestroyAction, pfn_destroy_action_);
+    LOAD_XR_OPT(xrSuggestInteractionProfileBindings, pfn_suggest_bindings_);
+    LOAD_XR_OPT(xrAttachSessionActionSets, pfn_attach_action_sets_);
+    LOAD_XR_OPT(xrCreateActionSpace, pfn_create_action_space_);
+    LOAD_XR_OPT(xrLocateSpace, pfn_locate_space_);
+    LOAD_XR_OPT(xrSyncActions, pfn_sync_actions_);
+    LOAD_XR_OPT(xrGetActionStateBoolean, pfn_get_action_bool_);
+    LOAD_XR_OPT(xrGetActionStateFloat, pfn_get_action_float_);
+    LOAD_XR_OPT(xrGetActionStateVector2f, pfn_get_action_vec2_);
+    LOAD_XR_OPT(xrApplyHapticFeedback, pfn_apply_haptic_);
+    LOAD_XR_OPT(xrStopHapticFeedback, pfn_stop_haptic_);
+#undef LOAD_XR_OPT
+
     XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
     if (XR_SUCCEEDED(pfn_get_instance_props_(instance_, &ip))) {
         Log::Line("[openxr] Runtime: %s (v%u.%u.%u)", ip.runtimeName,
@@ -533,6 +552,7 @@ found_fmt:
         return false;
     }
 
+    InitActions();
     initialized_ = true;
     Log::Line("[openxr] SUCCESS: OpenXR D3D11 session ready!");
     return true;
@@ -739,12 +759,289 @@ bool OpenXrD3D11::BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetV
     return true;
 }
 
+bool OpenXrD3D11::InitActions() {
+    if (!pfn_string_to_path_ || !pfn_create_action_set_ || !pfn_create_action_
+        || !pfn_suggest_bindings_ || !pfn_attach_action_sets_ || !pfn_sync_actions_
+        || !pfn_get_action_bool_ || !pfn_get_action_float_ || !pfn_get_action_vec2_) {
+        Log::Line("[openxr] Action procs unavailable; Quest controller input disabled");
+        return false;
+    }
+
+    XrActionSetCreateInfo asci{XR_TYPE_ACTION_SET_CREATE_INFO};
+    std::strncpy(asci.actionSetName, "tt3vr_gameplay", sizeof(asci.actionSetName) - 1);
+    std::strncpy(asci.localizedActionSetName, "TT3 VR Gameplay", sizeof(asci.localizedActionSetName) - 1);
+    asci.priority = 0;
+    if (XR_FAILED(pfn_create_action_set_(instance_, &asci, &action_set_))) {
+        Log::Line("[openxr] xrCreateActionSet failed");
+        return false;
+    }
+
+    auto make_act = [&](const char* name, const char* loc, XrActionType type, XrAction& out) -> bool {
+        XrActionCreateInfo aci{XR_TYPE_ACTION_CREATE_INFO};
+        aci.actionType = type;
+        std::strncpy(aci.actionName, name, sizeof(aci.actionName) - 1);
+        std::strncpy(aci.localizedActionName, loc, sizeof(aci.localizedActionName) - 1);
+        return XR_SUCCEEDED(pfn_create_action_(action_set_, &aci, &out));
+    };
+
+    bool ok = true;
+    ok &= make_act("left_stick", "Left Stick", XR_ACTION_TYPE_VECTOR2F_INPUT, act_left_stick_);
+    ok &= make_act("right_stick", "Right Stick", XR_ACTION_TYPE_VECTOR2F_INPUT, act_right_stick_);
+    ok &= make_act("left_trigger", "Left Trigger", XR_ACTION_TYPE_FLOAT_INPUT, act_left_trigger_);
+    ok &= make_act("right_trigger", "Right Trigger", XR_ACTION_TYPE_FLOAT_INPUT, act_right_trigger_);
+    ok &= make_act("left_grip", "Left Grip", XR_ACTION_TYPE_FLOAT_INPUT, act_left_grip_);
+    ok &= make_act("right_grip", "Right Grip", XR_ACTION_TYPE_FLOAT_INPUT, act_right_grip_);
+    ok &= make_act("btn_a", "Button A", XR_ACTION_TYPE_BOOLEAN_INPUT, act_btn_a_);
+    ok &= make_act("btn_b", "Button B", XR_ACTION_TYPE_BOOLEAN_INPUT, act_btn_b_);
+    ok &= make_act("btn_x", "Button X", XR_ACTION_TYPE_BOOLEAN_INPUT, act_btn_x_);
+    ok &= make_act("btn_y", "Button Y", XR_ACTION_TYPE_BOOLEAN_INPUT, act_btn_y_);
+    ok &= make_act("btn_menu", "Menu Button", XR_ACTION_TYPE_BOOLEAN_INPUT, act_btn_menu_);
+    ok &= make_act("left_stick_click", "Left Stick Click", XR_ACTION_TYPE_BOOLEAN_INPUT, act_l3_);
+    ok &= make_act("right_stick_click", "Right Stick Click", XR_ACTION_TYPE_BOOLEAN_INPUT, act_r3_);
+    ok &= make_act("left_grip_pose", "Left Grip Pose", XR_ACTION_TYPE_POSE_INPUT, act_left_pose_);
+    ok &= make_act("right_grip_pose", "Right Grip Pose", XR_ACTION_TYPE_POSE_INPUT, act_right_pose_);
+    ok &= make_act("haptic_left", "Left Haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, act_haptic_left_);
+    ok &= make_act("haptic_right", "Right Haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, act_haptic_right_);
+    if (!ok) {
+        Log::Line("[openxr] Failed to create one or more Touch controller actions");
+        return false;
+    }
+
+    auto to_path = [&](const char* str) -> XrPath {
+        XrPath p = XR_NULL_PATH;
+        pfn_string_to_path_(instance_, str, &p);
+        return p;
+    };
+
+    const XrPath oculus_profile = to_path("/interaction_profiles/oculus/touch_controller");
+    const XrActionSuggestedBinding bindings[] = {
+        {act_left_stick_, to_path("/user/hand/left/input/thumbstick")},
+        {act_right_stick_, to_path("/user/hand/right/input/thumbstick")},
+        {act_left_trigger_, to_path("/user/hand/left/input/trigger/value")},
+        {act_right_trigger_, to_path("/user/hand/right/input/trigger/value")},
+        {act_left_grip_, to_path("/user/hand/left/input/squeeze/value")},
+        {act_right_grip_, to_path("/user/hand/right/input/squeeze/value")},
+        {act_btn_a_, to_path("/user/hand/right/input/a/click")},
+        {act_btn_b_, to_path("/user/hand/right/input/b/click")},
+        {act_btn_x_, to_path("/user/hand/left/input/x/click")},
+        {act_btn_y_, to_path("/user/hand/left/input/y/click")},
+        {act_btn_menu_, to_path("/user/hand/left/input/menu/click")},
+        {act_l3_, to_path("/user/hand/left/input/thumbstick/click")},
+        {act_r3_, to_path("/user/hand/right/input/thumbstick/click")},
+        {act_left_pose_, to_path("/user/hand/left/input/grip/pose")},
+        {act_right_pose_, to_path("/user/hand/right/input/grip/pose")},
+        {act_haptic_left_, to_path("/user/hand/left/output/haptic")},
+        {act_haptic_right_, to_path("/user/hand/right/output/haptic")},
+    };
+
+    XrInteractionProfileSuggestedBinding suggested{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+    suggested.interactionProfile = oculus_profile;
+    suggested.countSuggestedBindings = static_cast<uint32_t>(sizeof(bindings) / sizeof(bindings[0]));
+    suggested.suggestedBindings = bindings;
+    const XrResult sr = pfn_suggest_bindings_(instance_, &suggested);
+    if (XR_FAILED(sr)) {
+        Log::Line("[openxr] xrSuggestInteractionProfileBindings(oculus/touch_controller) failed res=%d", static_cast<int>(sr));
+    }
+
+    XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+    attach.countActionSets = 1;
+    attach.actionSets = &action_set_;
+    const XrResult ar = pfn_attach_action_sets_(session_, &attach);
+    if (XR_FAILED(ar)) {
+        Log::Line("[openxr] xrAttachSessionActionSets failed res=%d", static_cast<int>(ar));
+        return false;
+    }
+
+    if (pfn_create_action_space_) {
+        XrActionSpaceCreateInfo asci_l{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        asci_l.action = act_left_pose_;
+        asci_l.poseInActionSpace.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+        pfn_create_action_space_(session_, &asci_l, &left_hand_space_);
+
+        XrActionSpaceCreateInfo asci_r{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        asci_r.action = act_right_pose_;
+        asci_r.poseInActionSpace.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+        pfn_create_action_space_(session_, &asci_r, &right_hand_space_);
+    }
+
+    actions_ready_ = true;
+    Log::Line("[openxr] Quest 3 Touch controller actions & haptics attached");
+    return true;
+}
+
+void OpenXrD3D11::SyncActions(XrTime predicted_display_time) {
+    if (!actions_ready_ || session_state_ != XR_SESSION_STATE_FOCUSED) return;
+
+    XrActiveActionSet aas{};
+    aas.actionSet = action_set_;
+    aas.subactionPath = XR_NULL_PATH;
+    XrActionsSyncInfo asi{XR_TYPE_ACTIONS_SYNC_INFO};
+    asi.countActiveActionSets = 1;
+    asi.activeActionSets = &aas;
+    if (XR_FAILED(pfn_sync_actions_(session_, &asi))) return;
+
+    XrControllerState st{};
+    bool any_active = false;
+
+    auto read_vec2 = [&](XrAction act, float& ox, float& oy) {
+        XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+        gi.action = act;
+        XrActionStateVector2f v{XR_TYPE_ACTION_STATE_VECTOR2F};
+        if (XR_SUCCEEDED(pfn_get_action_vec2_(session_, &gi, &v)) && v.isActive) {
+            ox = v.currentState.x;
+            oy = v.currentState.y;
+            any_active = true;
+        }
+    };
+    auto read_float = [&](XrAction act, float& ov) {
+        XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+        gi.action = act;
+        XrActionStateFloat v{XR_TYPE_ACTION_STATE_FLOAT};
+        if (XR_SUCCEEDED(pfn_get_action_float_(session_, &gi, &v)) && v.isActive) {
+            ov = v.currentState;
+            any_active = true;
+        }
+    };
+    auto read_bool = [&](XrAction act, bool& ob) {
+        XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+        gi.action = act;
+        XrActionStateBoolean v{XR_TYPE_ACTION_STATE_BOOLEAN};
+        if (XR_SUCCEEDED(pfn_get_action_bool_(session_, &gi, &v)) && v.isActive) {
+            ob = (v.currentState == XR_TRUE);
+            any_active = true;
+        }
+    };
+
+    read_vec2(act_left_stick_, st.left_stick_x, st.left_stick_y);
+    read_vec2(act_right_stick_, st.right_stick_x, st.right_stick_y);
+    read_float(act_left_trigger_, st.left_trigger);
+    read_float(act_right_trigger_, st.right_trigger);
+    read_float(act_left_grip_, st.left_grip);
+    read_float(act_right_grip_, st.right_grip);
+    read_bool(act_btn_a_, st.btn_a);
+    read_bool(act_btn_b_, st.btn_b);
+    read_bool(act_btn_x_, st.btn_x);
+    read_bool(act_btn_y_, st.btn_y);
+    read_bool(act_btn_menu_, st.btn_menu);
+    read_bool(act_l3_, st.left_stick_click);
+    read_bool(act_r3_, st.right_stick_click);
+
+    if (pfn_locate_space_ && predicted_display_time > 0) {
+        constexpr XrSpaceLocationFlags kValidPose =
+            XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+        if (left_hand_space_ != XR_NULL_HANDLE) {
+            XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+            if (XR_SUCCEEDED(pfn_locate_space_(left_hand_space_, local_space_, predicted_display_time, &loc))
+                && (loc.locationFlags & kValidPose) == kValidPose) {
+                st.left_pose_valid = true;
+                st.left_grip_pose = loc.pose;
+            }
+        }
+        if (right_hand_space_ != XR_NULL_HANDLE) {
+            XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+            if (XR_SUCCEEDED(pfn_locate_space_(right_hand_space_, local_space_, predicted_display_time, &loc))
+                && (loc.locationFlags & kValidPose) == kValidPose) {
+                st.right_pose_valid = true;
+                st.right_grip_pose = loc.pose;
+            }
+        }
+    }
+
+    st.active = any_active;
+    {
+        std::lock_guard<std::mutex> lk(ctrl_mutex_);
+        ctrl_state_ = st;
+    }
+
+    ApplyPendingHaptics();
+}
+
+void OpenXrD3D11::ApplyPendingHaptics() {
+    if (!actions_ready_ || !pfn_apply_haptic_) return;
+
+    auto send_hand = [&](XrAction act, float amp, bool& was_on) {
+        XrHapticActionInfo hai{XR_TYPE_HAPTIC_ACTION_INFO};
+        hai.action = act;
+        if (amp > 0.01f) {
+            XrHapticVibration vib{XR_TYPE_HAPTIC_VIBRATION};
+            vib.duration = 40000000LL;  // 40 ms pulse refreshed every frame
+            vib.frequency = XR_FREQUENCY_UNSPECIFIED;
+            vib.amplitude = (amp > 1.0f) ? 1.0f : amp;
+            pfn_apply_haptic_(session_, &hai, reinterpret_cast<const XrHapticBaseHeader*>(&vib));
+            was_on = true;
+        } else if (was_on && pfn_stop_haptic_) {
+            pfn_stop_haptic_(session_, &hai);
+            was_on = false;
+        }
+    };
+
+    send_hand(act_haptic_left_, haptic_left_amp_.load(), prev_haptic_left_on_);
+    send_hand(act_haptic_right_, haptic_right_amp_.load(), prev_haptic_right_on_);
+}
+
+void OpenXrD3D11::SetHapticRumble(float left_amp, float right_amp) {
+    haptic_left_amp_.store(left_amp);
+    haptic_right_amp_.store(right_amp);
+}
+
+XrControllerState OpenXrD3D11::GetControllerState() const {
+    std::lock_guard<std::mutex> lk(ctrl_mutex_);
+    return ctrl_state_;
+}
+
+bool OpenXrD3D11::EnsureOverlaySwapchain(uint32_t w, uint32_t h) {
+    if (overlay_sc_ != XR_NULL_HANDLE && overlay_w_ == w && overlay_h_ == h) return true;
+    if (overlay_sc_ != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
+        pfn_destroy_swapchain_(overlay_sc_);
+        overlay_sc_ = XR_NULL_HANDLE;
+        overlay_images_.clear();
+    }
+
+    XrSwapchainCreateInfo scci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    scci.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+    scci.format = swapchain_format_;
+    scci.sampleCount = 1;
+    scci.width = w;
+    scci.height = h;
+    scci.faceCount = 1;
+    scci.arraySize = 1;
+    scci.mipCount = 1;
+
+    XrResult r = pfn_create_swapchain_(session_, &scci, &overlay_sc_);
+    if (XR_FAILED(r)) {
+        // Fallback without TRANSFER_DST_BIT
+        scci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        r = pfn_create_swapchain_(session_, &scci, &overlay_sc_);
+        if (XR_FAILED(r)) {
+            Log::Line("[openxr] Failed to create overlay swapchain %ux%u (res=%d)", w, h, static_cast<int>(r));
+            return false;
+        }
+    }
+
+    uint32_t img_count = 0;
+    pfn_enum_sc_images_(overlay_sc_, 0, &img_count, nullptr);
+    overlay_images_.resize(img_count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+    pfn_enum_sc_images_(overlay_sc_, img_count, &img_count,
+                        reinterpret_cast<XrSwapchainImageBaseHeader*>(overlay_images_.data()));
+    overlay_w_ = w;
+    overlay_h_ = h;
+    overlay_is_bgra_ = (swapchain_format_ == static_cast<int64_t>(DXGI_FORMAT_B8G8R8A8_UNORM)
+                     || swapchain_format_ == static_cast<int64_t>(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB));
+    overlay_scratch_.resize(static_cast<size_t>(w) * h);
+    Log::Line("[openxr] Created VR menu overlay swapchain %ux%u (bgra=%d)", w, h, overlay_is_bgra_ ? 1 : 0);
+    return true;
+}
+
 bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                                        int eye_index,
                                        const EyePoseState& rendered_eye,
                                        bool use_cinema_quad,
                                        bool fxaa_enabled,
-                                       float sharpen_strength) {
+                                       float sharpen_strength,
+                                       const uint32_t* overlay_rgba,
+                                       uint32_t overlay_w,
+                                       uint32_t overlay_h,
+                                       const XrPosef* overlay_pose) {
     if (!initialized_ || !session_running_ || !backbuffer) return false;
     eye_index = (eye_index == 1) ? 1 : 0;
 
@@ -754,6 +1051,9 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
 
     XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO};
     if (XR_FAILED(pfn_begin_frame_(session_, &fbi))) return false;
+
+    // Sync Quest 3 Touch controller actions & haptics
+    SyncActions(fs.predictedDisplayTime);
 
     // Locate fresh views for the NEXT frame (and fallback if rendered_eye isn't valid yet).
     XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
@@ -772,13 +1072,16 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
         }
     }
 
-    const XrCompositionLayerBaseHeader* layer_ptr = nullptr;
+    const XrCompositionLayerBaseHeader* layers[2]{};
+    uint32_t layer_count = 0;
+
     XrCompositionLayerProjection proj_layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerProjectionView proj_views[2] = {
         {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
         {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
     };
     XrCompositionLayerQuad quad_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    XrCompositionLayerQuad menu_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
 
     if (fs.shouldRender) {
         if (use_cinema_quad) {
@@ -817,10 +1120,9 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                 }
                 quad_layer.size.width = qw;
                 quad_layer.size.height = qh;
-                layer_ptr = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad_layer);
+                layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad_layer);
             }
         } else {
-            // Acquire and update the swapchain for eye_index (and also bootstrap the other eye on very first frame).
             const int eyes_to_update[2] = {eye_index, 1 - eye_index};
             const int update_count = eyes_[1 - eye_index].has_submitted_once ? 1 : 2;
 
@@ -860,18 +1162,63 @@ bool OpenXrD3D11::SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                 proj_layer.space = local_space_;
                 proj_layer.viewCount = 2;
                 proj_layer.views = proj_views;
-                layer_ptr = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj_layer);
+                layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj_layer);
+            }
+        }
+
+        // Optional In-Game VR Menu Overlay Quad Layer
+        if (overlay_rgba && overlay_w > 0 && overlay_h > 0 && EnsureOverlaySwapchain(overlay_w, overlay_h)) {
+            uint32_t img_idx = 0;
+            XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            if (XR_SUCCEEDED(pfn_acquire_sc_image_(overlay_sc_, &ai, &img_idx))) {
+                XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+                wi.timeout = XR_INFINITE_DURATION;
+                if (XR_SUCCEEDED(pfn_wait_sc_image_(overlay_sc_, &wi))) {
+                    const uint32_t* upload_ptr = overlay_rgba;
+                    if (overlay_is_bgra_) {
+                        const size_t n = static_cast<size_t>(overlay_w) * overlay_h;
+                        for (size_t i = 0; i < n; ++i) {
+                            const uint32_t px = overlay_rgba[i];
+                            overlay_scratch_[i] = (px & 0xFF00FF00u)
+                                                | ((px & 0x00FF0000u) >> 16)
+                                                | ((px & 0x000000FFu) << 16);
+                        }
+                        upload_ptr = overlay_scratch_.data();
+                    }
+                    context_->UpdateSubresource(overlay_images_[img_idx].texture, 0, nullptr,
+                                                upload_ptr, overlay_w * 4, 0);
+                }
+                XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                pfn_release_sc_image_(overlay_sc_, &ri);
+
+                menu_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                menu_layer.space = local_space_;
+                menu_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                menu_layer.subImage.swapchain = overlay_sc_;
+                menu_layer.subImage.imageRect.offset = {0, 0};
+                menu_layer.subImage.imageRect.extent = {
+                    static_cast<int32_t>(overlay_w),
+                    static_cast<int32_t>(overlay_h),
+                };
+                menu_layer.subImage.imageArrayIndex = 0;
+                if (overlay_pose) {
+                    menu_layer.pose = *overlay_pose;
+                } else {
+                    menu_layer.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+                    menu_layer.pose.position = {0.0f, 0.0f, -1.45f};
+                }
+                menu_layer.size.width = 1.25f;
+                menu_layer.size.height = 1.25f * (static_cast<float>(overlay_h) / static_cast<float>(overlay_w));
+                layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menu_layer);
             }
         }
     }
 
-    const XrCompositionLayerBaseHeader* layers[1] = { layer_ptr };
-    const bool submitted_layer = (layer_ptr != nullptr);
     XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
     fei.displayTime = fs.predictedDisplayTime;
     fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    fei.layerCount = submitted_layer ? 1 : 0;
-    fei.layers = submitted_layer ? layers : nullptr;
+    fei.layerCount = layer_count;
+    fei.layers = (layer_count > 0) ? layers : nullptr;
     pfn_end_frame_(session_, &fei);
     return true;
 }
@@ -894,6 +1241,12 @@ void OpenXrD3D11::Shutdown() {
     SafeRelease(blit_bs_);
     SafeRelease(blit_cb_);
 
+    if (overlay_sc_ != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
+        pfn_destroy_swapchain_(overlay_sc_);
+        overlay_sc_ = XR_NULL_HANDLE;
+    }
+    overlay_images_.clear();
+
     for (int e = 0; e < 2; ++e) {
         for (auto*& rtv : eyes_[e].rtvs) SafeRelease(rtv);
         eyes_[e].rtvs.clear();
@@ -901,6 +1254,18 @@ void OpenXrD3D11::Shutdown() {
             pfn_destroy_swapchain_(eyes_[e].handle);
             eyes_[e].handle = XR_NULL_HANDLE;
         }
+    }
+    if (left_hand_space_ != XR_NULL_HANDLE && pfn_destroy_space_) {
+        pfn_destroy_space_(left_hand_space_);
+        left_hand_space_ = XR_NULL_HANDLE;
+    }
+    if (right_hand_space_ != XR_NULL_HANDLE && pfn_destroy_space_) {
+        pfn_destroy_space_(right_hand_space_);
+        right_hand_space_ = XR_NULL_HANDLE;
+    }
+    if (action_set_ != XR_NULL_HANDLE && pfn_destroy_action_set_) {
+        pfn_destroy_action_set_(action_set_);
+        action_set_ = XR_NULL_HANDLE;
     }
     if (local_space_ != XR_NULL_HANDLE && pfn_destroy_space_) {
         pfn_destroy_space_(local_space_);
@@ -916,6 +1281,7 @@ void OpenXrD3D11::Shutdown() {
     }
     initialized_ = false;
     session_running_ = false;
+    actions_ready_ = false;
 }
 
 }  // namespace tt3_vr

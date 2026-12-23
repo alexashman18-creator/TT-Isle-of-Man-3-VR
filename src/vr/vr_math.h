@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -51,6 +52,12 @@ inline Quat QuatYawOnly(const Quat& q) {
     const float yaw = std::atan2(-fwd.x, -fwd.z);
     const float half = 0.5f * yaw;
     return {0.0f, std::sin(half), 0.0f, std::cos(half)};
+}
+
+// Extract roll angle in radians (positive = head tilted right around -Z forward).
+inline float QuatRollRad(const Quat& q) {
+    const Vec3 right = QuatRotate(q, {1.0f, 0.0f, 0.0f});
+    return std::atan2(-right.y, std::sqrt(right.x * right.x + right.z * right.z));
 }
 
 // Convert unit quaternion to row-major 3x3 rotation matrix.
@@ -132,13 +139,16 @@ inline void CarryWithHead(const float clean[12], const float tracked[12], float 
 
 // Replace X/Y asymmetric FOV in PlayAll's row-major column-vector projection matrix
 // while preserving the engine's exact Z depth convention (rows 2 & 3).
+// fov_multiplier > 1.0 widens the rendered FOV (zooms out slightly); < 1.0 narrows it.
 inline void ApplyOpenXrFovToProjection(float proj[16],
                                        float angle_left, float angle_right,
-                                       float angle_up, float angle_down) {
-    const float l = std::tan(angle_left);
-    const float r = std::tan(angle_right);
-    const float u = std::tan(angle_up);
-    const float d = std::tan(angle_down);
+                                       float angle_up, float angle_down,
+                                       float fov_multiplier = 1.0f) {
+    const float mul = std::clamp(fov_multiplier, 0.65f, 1.35f);
+    const float l = std::tan(angle_left) * mul;
+    const float r = std::tan(angle_right) * mul;
+    const float u = std::tan(angle_up) * mul;
+    const float d = std::tan(angle_down) * mul;
     const float w = r - l;
     const float h = u - d;
     if (std::fabs(w) < 1e-5f || std::fabs(h) < 1e-5f) return;

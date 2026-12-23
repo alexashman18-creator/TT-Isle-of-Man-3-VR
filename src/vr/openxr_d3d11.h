@@ -12,7 +12,9 @@
 #include "openxr/openxr.h"
 #include "openxr/openxr_platform.h"
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -22,6 +24,30 @@ struct EyePoseState {
     XrPosef pose{};
     XrFovf fov{};
     bool valid = false;
+};
+
+struct XrControllerState {
+    bool active = false;
+    float left_stick_x = 0.0f;
+    float left_stick_y = 0.0f;
+    float right_stick_x = 0.0f;
+    float right_stick_y = 0.0f;
+    float left_trigger = 0.0f;
+    float right_trigger = 0.0f;
+    float left_grip = 0.0f;
+    float right_grip = 0.0f;
+    bool btn_a = false;
+    bool btn_b = false;
+    bool btn_x = false;
+    bool btn_y = false;
+    bool btn_menu = false;
+    bool left_stick_click = false;
+    bool right_stick_click = false;
+
+    bool left_pose_valid = false;
+    XrPosef left_grip_pose{};
+    bool right_pose_valid = false;
+    XrPosef right_grip_pose{};
 };
 
 class OpenXrD3D11 {
@@ -34,21 +60,33 @@ public:
 
     bool IsInitialized() const { return initialized_; }
     bool IsSessionRunning() const { return session_running_; }
+    bool IsSessionFocused() const { return session_state_ == XR_SESSION_STATE_FOCUSED; }
 
     void PollEvents();
     bool ConsumeFocusJustEntered();
 
     // Copies/blits backbuffer into eye_index (0=Left, 1=Right) OpenXR swapchain,
     // records the pose/fov it was rendered with, and submits a stereo frame to OpenXR.
+    // Optionally composites an RGBA8 overlay quad (e.g. in-game VR menu) on top.
     bool SubmitEyeAndEndFrame(ID3D11Texture2D* backbuffer,
                               int eye_index,
                               const EyePoseState& rendered_eye,
                               bool use_cinema_quad = false,
                               bool fxaa_enabled = false,
-                              float sharpen_strength = 0.0f);
+                              float sharpen_strength = 0.0f,
+                              const uint32_t* overlay_rgba = nullptr,
+                              uint32_t overlay_w = 0,
+                              uint32_t overlay_h = 0,
+                              const XrPosef* overlay_pose = nullptr);
 
     // Latest predicted poses/FOVs for the next game frame.
     bool GetLatestViews(EyePoseState out_views[2]) const;
+
+    // Latest synced Quest 3 Touch controller state.
+    XrControllerState GetControllerState() const;
+
+    // Queue haptic rumble amplitudes (0.0..1.0) for left & right Touch controllers.
+    void SetHapticRumble(float left_amp, float right_amp);
 
     uint32_t RecommendedWidth() const { return rec_width_; }
     uint32_t RecommendedHeight() const { return rec_height_; }
@@ -58,6 +96,10 @@ public:
 private:
     bool LoadLoaderAndProcs(const std::wstring& exe_dir);
     bool CreateBlitPipeline();
+    bool InitActions();
+    void SyncActions(XrTime predicted_display_time);
+    void ApplyPendingHaptics();
+    bool EnsureOverlaySwapchain(uint32_t w, uint32_t h);
     bool EnsureStagingCopy(ID3D11Texture2D* backbuffer);
     bool BlitTextureToRtv(ID3D11Texture2D* src_tex, ID3D11RenderTargetView* dst_rtv,
                           uint32_t w, uint32_t h, bool fxaa_enabled, float sharpen_strength);
@@ -90,6 +132,23 @@ private:
     PFN_xrEndFrame pfn_end_frame_ = nullptr;
     PFN_xrLocateViews pfn_locate_views_ = nullptr;
 
+    // OpenXR input & haptics procs
+    PFN_xrStringToPath pfn_string_to_path_ = nullptr;
+    PFN_xrCreateActionSet pfn_create_action_set_ = nullptr;
+    PFN_xrDestroyActionSet pfn_destroy_action_set_ = nullptr;
+    PFN_xrCreateAction pfn_create_action_ = nullptr;
+    PFN_xrDestroyAction pfn_destroy_action_ = nullptr;
+    PFN_xrSuggestInteractionProfileBindings pfn_suggest_bindings_ = nullptr;
+    PFN_xrAttachSessionActionSets pfn_attach_action_sets_ = nullptr;
+    PFN_xrCreateActionSpace pfn_create_action_space_ = nullptr;
+    PFN_xrLocateSpace pfn_locate_space_ = nullptr;
+    PFN_xrSyncActions pfn_sync_actions_ = nullptr;
+    PFN_xrGetActionStateBoolean pfn_get_action_bool_ = nullptr;
+    PFN_xrGetActionStateFloat pfn_get_action_float_ = nullptr;
+    PFN_xrGetActionStateVector2f pfn_get_action_vec2_ = nullptr;
+    PFN_xrApplyHapticFeedback pfn_apply_haptic_ = nullptr;
+    PFN_xrStopHapticFeedback pfn_stop_haptic_ = nullptr;
+
     ID3D11Device* device_ = nullptr;
     ID3D11DeviceContext* context_ = nullptr;
 
@@ -111,6 +170,44 @@ private:
         EyePoseState submitted_pose{};
     };
     EyeSwapchain eyes_[2]{};
+
+    // Menu overlay quad swapchain
+    XrSwapchain overlay_sc_ = XR_NULL_HANDLE;
+    std::vector<XrSwapchainImageD3D11KHR> overlay_images_;
+    uint32_t overlay_w_ = 0;
+    uint32_t overlay_h_ = 0;
+    bool overlay_is_bgra_ = false;
+    std::vector<uint32_t> overlay_scratch_;
+
+    // OpenXR Actions (Oculus Touch / Quest 3)
+    bool actions_ready_ = false;
+    XrActionSet action_set_ = XR_NULL_HANDLE;
+    XrAction act_left_stick_ = XR_NULL_HANDLE;
+    XrAction act_right_stick_ = XR_NULL_HANDLE;
+    XrAction act_left_trigger_ = XR_NULL_HANDLE;
+    XrAction act_right_trigger_ = XR_NULL_HANDLE;
+    XrAction act_left_grip_ = XR_NULL_HANDLE;
+    XrAction act_right_grip_ = XR_NULL_HANDLE;
+    XrAction act_btn_a_ = XR_NULL_HANDLE;
+    XrAction act_btn_b_ = XR_NULL_HANDLE;
+    XrAction act_btn_x_ = XR_NULL_HANDLE;
+    XrAction act_btn_y_ = XR_NULL_HANDLE;
+    XrAction act_btn_menu_ = XR_NULL_HANDLE;
+    XrAction act_l3_ = XR_NULL_HANDLE;
+    XrAction act_r3_ = XR_NULL_HANDLE;
+    XrAction act_left_pose_ = XR_NULL_HANDLE;
+    XrAction act_right_pose_ = XR_NULL_HANDLE;
+    XrAction act_haptic_left_ = XR_NULL_HANDLE;
+    XrAction act_haptic_right_ = XR_NULL_HANDLE;
+    XrSpace left_hand_space_ = XR_NULL_HANDLE;
+    XrSpace right_hand_space_ = XR_NULL_HANDLE;
+
+    mutable std::mutex ctrl_mutex_;
+    XrControllerState ctrl_state_{};
+    std::atomic<float> haptic_left_amp_{0.0f};
+    std::atomic<float> haptic_right_amp_{0.0f};
+    bool prev_haptic_left_on_ = false;
+    bool prev_haptic_right_on_ = false;
 
     EyePoseState latest_views_[2]{};
     bool initialized_ = false;

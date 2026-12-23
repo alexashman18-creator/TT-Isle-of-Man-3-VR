@@ -58,6 +58,15 @@ struct OffsetTable {
     std::uint32_t dx11_device_reset_window_rva;
     std::uint32_t get_video_device_rva;
     std::uint32_t dx11_set_device_reset_needed_rva;
+
+    // Gameplay state detection (auto Cinema Quad <-> Stereo 3D VR switching)
+    std::uint32_t gui_manager_ptr_rva;          // g_pGuiManager (KTUGuiManager*)
+    std::uint32_t gui_is_paused;                // KTUGuiManager::IsGamePaused (+0xE8)
+    std::uint32_t gui_current_menu;             // KTUGuiManager::GetCurrentMenu (+0xF0)
+    std::uint32_t playall_game_engine_ptr_rva;  // PlayAll::GameEngine::s_pInstance
+    std::uint32_t engine_loading_screen;        // GameEngine::GetLoadingScreen (+0x190)
+    std::uint32_t loading_screen_active;        // LoadingScreen active flag (+0x28)
+    std::uint32_t engine_app_paused;            // GameEngine::IsApplicationPaused (+0x1BE)
 };
 
 struct BuildProfile {
@@ -99,6 +108,13 @@ inline constexpr BuildProfile kSteamProfile_20241212 = {
         /* dx11_device_reset_window_rva     */ 0x00CCBA20u,
         /* get_video_device_rva             */ 0x00C6AD30u,
         /* dx11_set_device_reset_needed_rva */ 0x00CCE420u,
+        /* gui_manager_ptr_rva              */ 0x01C5A5F8u,
+        /* gui_is_paused                    */ 0xE8u,
+        /* gui_current_menu                 */ 0xF0u,
+        /* playall_game_engine_ptr_rva      */ 0x01BBBAD0u,
+        /* engine_loading_screen            */ 0x190u,
+        /* loading_screen_active            */ 0x28u,
+        /* engine_app_paused                */ 0x1BEu,
     },
 };
 
