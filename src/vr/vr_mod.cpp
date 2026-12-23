@@ -48,6 +48,7 @@ using GetVideoDeviceFn = void*(__fastcall*)();
 using Dx11SetDeviceResetNeededFn = void(__fastcall*)(void*, void*);
 using DeferredRenderLoopRenderFn = void(__fastcall*)(void*, void*);
 using RenderLayerFlushFn = void(__fastcall*)(void*, bool);
+using VideoDeviceLockCtxFn = void(__fastcall*)(void* video_device);
 using RenderGBufferFn = void(__fastcall*)(void*, void*, const void*, const void*, bool);
 using ToneMapperRenderFn = void(__fastcall*)(void*, void*, void*, const void*, std::uint16_t, const void*);
 using HudRendererRenderFn = void(__fastcall*)(void*, void*, void*, void*, void*, const void*, int, bool);
@@ -70,6 +71,8 @@ DeferredRenderLoopRenderFn g_orig_drl_render = nullptr;
 RenderLayerFlushFn g_render_layer_flush = nullptr;
 std::uintptr_t g_render_layer_static = 0;
 std::uintptr_t g_render_pass_pool_count_addr = 0;
+VideoDeviceLockCtxFn g_dx11_lock_context = nullptr;
+VideoDeviceLockCtxFn g_dx11_unlock_context = nullptr;
 IDXGISwapChain* g_active_swapchain = nullptr;
 RenderGBufferFn g_orig_render_gbuffer = nullptr;
 ToneMapperRenderFn g_orig_tonemapper_render = nullptr;
@@ -412,11 +415,17 @@ std::atomic<ULONGLONG> g_last_gbuffer_tick{0};
 std::atomic<bool> g_gbuffer_seen_this_frame{false};
 std::atomic<std::uint16_t> g_last_drl_pass_count{0};
 std::atomic<int> g_consecutive_scene_frames{0};
-// Mid-frame RenderLayerDX11::Flush / immediate-context D3D11 calls race NVIDIA's D3D11
-// driver worker threads (nvwgf2umx.dll). Keep all mod D3D11 work strictly inside Present
-// and use safe single-pass AFR stereo until a driver-safe mid-frame sync path is proven.
-constexpr bool kAllowUnsafeMidFrameDual = false;
+// Same-frame dual-eye stereo runs ONLY at the clean boundary after Pass 0's
+// DeferredRenderLoop::Render returns: single RenderLayerDX11::Flush(false) to join worker
+// threads and reset the 512-slot pool to 0, then VideoDeviceDX11::LockContext() around
+// CaptureLeftEye(bb), with automatic per-frame and session-wide AFR fallback.
+// Mid-graph VRS/HUD hooks remain disabled so nothing ever flushes or mutates D3D11 inside
+// RenderGBuffer, ToneMapper, or HudRenderer.
+constexpr bool kAllowUnsafeMidFrameDual = true;
 constexpr bool kAllowUnsafeMidFrameD3D = false;
+std::atomic<bool> g_dual_session_disabled{false};
+int g_dual_consecutive_failures = 0;
+constexpr int kDualMaxConsecutiveFailures = 5;
 bool g_helmet_seen_while_riding = false;
 DetectInputs g_det{};
 std::uintptr_t g_last_main_view_cam = 0;
@@ -1273,12 +1282,12 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
         }
     }
 
-    static bool s_logged_dual_fallback = false;
-    if (!kAllowUnsafeMidFrameDual && g_cfg.stereo_mode == 1 && !s_logged_dual_fallback) {
-        s_logged_dual_fallback = true;
-        Log::Line("[vr] StereoMode=dual -> using safe single-pass AFR stereo (avoids PlayAll 512-pass pool overflow and mid-frame NVIDIA D3D11 driver thread races)");
-    }
-    const bool use_dual = kAllowUnsafeMidFrameDual && (g_cfg.stereo_mode == 1) && (g_orig_drl_render != nullptr);
+    const bool use_dual = kAllowUnsafeMidFrameDual
+                       && (g_cfg.stereo_mode == 1)
+                       && (g_orig_drl_render != nullptr)
+                       && !g_dual_session_disabled.load()
+                       && DualStereoSettled()
+                       && (g_consecutive_scene_frames.load() >= 60);
     const int eye = use_dual ? 0 : static_cast<int>(g_frame_counter & 1u);
 
     ApplyEyeToViewContext(view_addr, clean, orig_proj, views, eye);
@@ -1339,6 +1348,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
 
     const bool do_dual = kAllowUnsafeMidFrameDual
                       && (g_cfg.stereo_mode == 1)
+                      && !g_dual_session_disabled.load()
                       && g_vr_camera_enabled.load()
                       && g_xr.IsSessionRunning()
                       && g_dual_ready
@@ -1381,49 +1391,65 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     t_current_eye = 0;
     g_orig_drl_render(render_loop, render_desc);
     const std::uint16_t pool_before_flush = ReadRenderPassPoolCount();
+    g_last_drl_pass_count.store(pool_before_flush);
+    const bool had_gbuf_eye0 = g_gbuffer_seen_this_frame.exchange(false);
+    if (!had_gbuf_eye0 || pool_before_flush < 30) {
+        // Video / transition / non-scene frame: skip Pass 1 and stay single-pass (AFR) for this frame.
+        g_consecutive_scene_frames.store(0);
+        g_dual_left_captured = false;
+        t_in_drl_pass = false;
+        return;
+    }
+
+    // Flush Pass 0 ONCE at the clean post-DeferredRenderLoop boundary: joins worker threads,
+    // executes Eye 0 onto the backbuffer, and resets the 512-slot RenderPass pool to 0.
     FlushPlayAllRenderLayer();
     const std::uint16_t pool_after_flush = ReadRenderPassPoolCount();
-    if (g_foveated.IsActive()) {
-        g_foveated.EndScenePass(g_xr.Context());
-    }
 
     QueryPerformanceCounter(&t1);
 
-    // Capture Left Eye backbuffer into persistent GPU texture
+    // Capture Left Eye backbuffer while holding PlayAll's VideoDeviceDX11 immediate-context lock
+    // so CopyResource is fully serialized against engine/driver threads.
     bool captured = false;
-    ID3D11Texture2D* bb = nullptr;
-    if (SUCCEEDED(g_active_swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) && bb) {
-        captured = g_xr.CaptureLeftEye(bb);
-        bb->Release();
+    if (pool_after_flush < 256) {
+        void* vdev = g_get_video_device ? g_get_video_device() : nullptr;
+        const bool locked = (vdev != nullptr && g_dx11_lock_context != nullptr && g_dx11_unlock_context != nullptr);
+        if (locked) g_dx11_lock_context(vdev);
+        ID3D11Texture2D* bb = nullptr;
+        if (SUCCEEDED(g_active_swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) && bb) {
+            captured = g_xr.CaptureLeftEye(bb);
+            bb->Release();
+        }
+        if (locked) g_dx11_unlock_context(vdev);
     }
 
-    // PlayAll's per-frame RenderPass pool is fixed at 512 entries (0x200). If for any reason
-    // the pool wasn't reset below 256, fall back to single-pass for this frame instead of
-    // risking a pool overflow (NULL return in 0x140C2E290 -> AV at TT3.exe+0xC24C0B).
-    static ULONGLONG s_last_pool_warn_tick = 0;
-    if (captured && pool_after_flush >= 256) {
+    if (!captured) {
+        ++g_dual_consecutive_failures;
+        static ULONGLONG s_last_pool_warn_tick = 0;
         const ULONGLONG now = GetTickCount64();
-        if (now - s_last_pool_warn_tick >= 2000) {
+        if (now - s_last_pool_warn_tick >= 2000 || g_dual_consecutive_failures >= kDualMaxConsecutiveFailures) {
             s_last_pool_warn_tick = now;
-            Log::Line("[vr] WARNING: RenderPass pool still high after flush (%u -> %u / 512); falling back to mono for this frame",
+            Log::Line("[vr] WARNING: Dual Pass 0 fallback to AFR (failures=%d/%d, pool=%u->%u / 512)",
+                      g_dual_consecutive_failures, kDualMaxConsecutiveFailures,
                       static_cast<unsigned>(pool_before_flush), static_cast<unsigned>(pool_after_flush));
         }
-        captured = false;
-    }
-
-    if (captured) {
+        if (g_dual_consecutive_failures >= kDualMaxConsecutiveFailures) {
+            g_dual_session_disabled.store(true);
+            Log::Line("[vr] Dual stereo disabled for this session after %d consecutive fallbacks -> permanently using AFR",
+                      g_dual_consecutive_failures);
+        }
+        g_dual_left_captured = false;
+    } else {
+        g_dual_consecutive_failures = 0;
         // Reconfigure ViewContext[0] in-place for Right Eye (Eye 1) using the SAME frame's camera & OpenXR pose
         ApplyEyeToViewContext(g_dual_view_ptr, g_dual_clean_cam, g_dual_orig_proj, g_dual_views, 1);
 
         QueryPerformanceCounter(&t2);
-        // Pass 1: Render Right Eye into backbuffer
+        // Pass 1: Render Right Eye into backbuffer (pool starts clean at 0/512; engine flushes normally at EndFrame)
         t_current_eye = 1;
         g_orig_drl_render(render_loop, render_desc);
         const std::uint16_t pool_after_eye1 = ReadRenderPassPoolCount();
-        if (g_foveated.IsActive()) {
-            FlushPlayAllRenderLayer();
-            g_foveated.EndScenePass(g_xr.Context());
-        }
+        g_gbuffer_seen_this_frame.store(false);
         QueryPerformanceCounter(&t3);
 
         const double to_ms = 1000.0 / static_cast<double>(qpf.QuadPart);
@@ -1433,7 +1459,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
 
         if (!g_logged_dual_active) {
             g_logged_dual_active = true;
-            Log::Line("[vr] Same-frame dual-eye stereo ACTIVE (both eyes rendered per game frame via DeferredRenderLoop::Render; pass pool: eye0=%u -> flushed=%u -> eye1=%u / 512)",
+            Log::Line("[vr] Same-frame dual-eye stereo ACTIVE (safe post-Pass0 flush + LockContext; pass pool: eye0=%u -> flushed=%u -> eye1=%u / 512)",
                       static_cast<unsigned>(pool_before_flush),
                       static_cast<unsigned>(pool_after_flush),
                       static_cast<unsigned>(pool_after_eye1));
@@ -2069,6 +2095,8 @@ DWORD WINAPI InitThread(LPVOID) {
     g_render_layer_static = base + g_offsets.render_layer_ptr_rva;
     g_render_layer_flush = reinterpret_cast<RenderLayerFlushFn>(base + g_offsets.render_layer_flush_rva);
     g_render_pass_pool_count_addr = base + g_offsets.render_pass_pool_count_rva;
+    g_dx11_lock_context = reinterpret_cast<VideoDeviceLockCtxFn>(base + g_offsets.dx11_lock_context_rva);
+    g_dx11_unlock_context = reinterpret_cast<VideoDeviceLockCtxFn>(base + g_offsets.dx11_unlock_context_rva);
     g_ktu_get_player = reinterpret_cast<KtuGetPlayerFn>(base + g_offsets.ktu_get_player_rva);
     g_actor_get_world_matrix = reinterpret_cast<ActorGetWorldMatrixFn>(base + g_offsets.actor_get_world_matrix_rva);
 
