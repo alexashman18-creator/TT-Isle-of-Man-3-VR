@@ -72,6 +72,7 @@ struct OffsetTable {
     std::uint32_t deferred_render_loop_render_rva;
     std::uint32_t render_layer_ptr_rva;
     std::uint32_t render_layer_flush_rva;
+    std::uint32_t render_pass_pool_count_rva;
 
     // Scene pass & HUD separation hooks (VRS foveated rendering + offscreen HUD quad layer + telemetry)
     std::uint32_t deferred_render_gbuffer_rva;
@@ -129,7 +130,8 @@ inline constexpr BuildProfile kSteamProfile_20241212 = {
         /* engine_app_paused                */ 0x1BEu,
         /* deferred_render_loop_render_rva  */ 0x00B8EF00u,
         /* render_layer_ptr_rva             */ 0x01C4A108u,
-        /* render_layer_flush_rva           */ 0x00C25A90u,
+        /* render_layer_flush_rva           */ 0x00CBEE10u,
+        /* render_pass_pool_count_rva       */ 0x01C4B2A8u,
         /* deferred_render_gbuffer_rva      */ 0x00B8A300u,
         /* tonemapper_render_rva            */ 0x00C64D60u,
         /* hud_renderer_render_rva          */ 0x00BD4F70u,

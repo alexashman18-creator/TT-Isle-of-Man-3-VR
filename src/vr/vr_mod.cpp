@@ -69,6 +69,7 @@ Dx11SetDeviceResetNeededFn g_set_device_reset_needed = nullptr;
 DeferredRenderLoopRenderFn g_orig_drl_render = nullptr;
 RenderLayerFlushFn g_render_layer_flush = nullptr;
 std::uintptr_t g_render_layer_static = 0;
+std::uintptr_t g_render_pass_pool_count_addr = 0;
 IDXGISwapChain* g_active_swapchain = nullptr;
 RenderGBufferFn g_orig_render_gbuffer = nullptr;
 ToneMapperRenderFn g_orig_tonemapper_render = nullptr;
@@ -184,7 +185,9 @@ std::atomic<ULONGLONG> g_reset_pending_tick{0};
 std::atomic<std::uint64_t> g_last_reset_end_frame{0};
 std::atomic<bool> g_reset_ever_completed{false};
 std::atomic<int> g_detect_loading_active{-1};
+std::atomic<std::uint64_t> g_vr_enable_frame{0};
 constexpr std::uint64_t kPostResetSettleFrames = 8;
+constexpr std::uint64_t kPostVrEnableDualSettleFrames = 3;
 
 bool ResetBusy() {
     if (t_in_device_reset) return true;
@@ -198,6 +201,7 @@ bool ResetBusy() {
 
 bool DualStereoSettled() {
     if (ResetBusy()) return false;
+    if (g_frame_counter < g_vr_enable_frame.load() + kPostVrEnableDualSettleFrames) return false;
     if (!g_reset_ever_completed.load()) return true;
     return g_frame_counter >= g_last_reset_end_frame.load() + kPostResetSettleFrames;
 }
@@ -632,6 +636,7 @@ void SetVrCameraEnabled(bool on, const char* why) {
             Log::Line("[vr] Projection override forced ON for stereo (%s)", why);
         }
         if (!prev) {
+            g_vr_enable_frame.store(g_frame_counter);
             if (!g_recentered_in_gameplay) {
                 g_recenter_requested.store(true);
                 g_recentered_in_gameplay = true;
@@ -794,9 +799,26 @@ void ApplyEyeToViewContext(std::uintptr_t view_addr,
     g_rebuild_frustum(reinterpret_cast<void*>(view_addr));
 }
 
+std::uint16_t ReadRenderPassPoolCount() {
+    std::uint16_t cnt = 0;
+    if (g_render_pass_pool_count_addr && SafeRead(g_render_pass_pool_count_addr, cnt)) {
+        return cnt;
+    }
+    return 0;
+}
+
 void FlushPlayAllRenderLayer() {
     std::uintptr_t rl = 0;
-    if (g_render_layer_static && SafeRead(g_render_layer_static, rl) && rl != 0 && g_render_layer_flush) {
+    if (!g_render_layer_static || !SafeRead(g_render_layer_static, rl) || rl == 0) return;
+    // Call virtual IRenderLayer::Flush(false) via vtable slot 9 (+0x48), which is
+    // RenderLayerDX11::Flush (0x00CBEE10). Unlike base RenderLayer::Flush (0x00C25A90),
+    // it executes the recorded DX11 command lists AND calls 0x140C2E750 to reset the
+    // 512-slot per-frame RenderPass pool counter (0x141C4B2A8) back to 0.
+    std::uintptr_t vtbl = 0;
+    std::uintptr_t fn_addr = 0;
+    if (SafeRead(rl, vtbl) && vtbl != 0 && SafeRead(vtbl + 0x48, fn_addr) && fn_addr != 0) {
+        reinterpret_cast<RenderLayerFlushFn>(fn_addr)(reinterpret_cast<void*>(rl), false);
+    } else if (g_render_layer_flush) {
         g_render_layer_flush(reinterpret_cast<void*>(rl), false);
     }
 }
@@ -1286,6 +1308,8 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
                       && g_xr.IsSessionRunning()
                       && g_dual_ready
                       && DualStereoSettled()
+                      && (render_loop != nullptr)
+                      && (render_desc != nullptr)
                       && (g_dual_view_ptr != 0)
                       && (g_active_swapchain != nullptr);
 
@@ -1314,7 +1338,9 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     t_in_drl_pass = true;
     t_current_eye = 0;
     g_orig_drl_render(render_loop, render_desc);
+    const std::uint16_t pool_before_flush = ReadRenderPassPoolCount();
     FlushPlayAllRenderLayer();
+    const std::uint16_t pool_after_flush = ReadRenderPassPoolCount();
     if (g_foveated.IsActive()) {
         g_foveated.EndScenePass(g_xr.Context());
     }
@@ -1329,6 +1355,20 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
         bb->Release();
     }
 
+    // PlayAll's per-frame RenderPass pool is fixed at 512 entries (0x200). If for any reason
+    // the pool wasn't reset below 256, fall back to single-pass for this frame instead of
+    // risking a pool overflow (NULL return in 0x140C2E290 -> AV at TT3.exe+0xC24C0B).
+    static ULONGLONG s_last_pool_warn_tick = 0;
+    if (captured && pool_after_flush >= 256) {
+        const ULONGLONG now = GetTickCount64();
+        if (now - s_last_pool_warn_tick >= 2000) {
+            s_last_pool_warn_tick = now;
+            Log::Line("[vr] WARNING: RenderPass pool still high after flush (%u -> %u / 512); falling back to mono for this frame",
+                      static_cast<unsigned>(pool_before_flush), static_cast<unsigned>(pool_after_flush));
+        }
+        captured = false;
+    }
+
     if (captured) {
         // Reconfigure ViewContext[0] in-place for Right Eye (Eye 1) using the SAME frame's camera & OpenXR pose
         ApplyEyeToViewContext(g_dual_view_ptr, g_dual_clean_cam, g_dual_orig_proj, g_dual_views, 1);
@@ -1337,6 +1377,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
         // Pass 1: Render Right Eye into backbuffer
         t_current_eye = 1;
         g_orig_drl_render(render_loop, render_desc);
+        const std::uint16_t pool_after_eye1 = ReadRenderPassPoolCount();
         if (g_foveated.IsActive()) {
             FlushPlayAllRenderLayer();
             g_foveated.EndScenePass(g_xr.Context());
@@ -1350,7 +1391,10 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
 
         if (!g_logged_dual_active) {
             g_logged_dual_active = true;
-            Log::Line("[vr] Same-frame dual-eye stereo ACTIVE (both eyes rendered per game frame via DeferredRenderLoop::Render)");
+            Log::Line("[vr] Same-frame dual-eye stereo ACTIVE (both eyes rendered per game frame via DeferredRenderLoop::Render; pass pool: eye0=%u -> flushed=%u -> eye1=%u / 512)",
+                      static_cast<unsigned>(pool_before_flush),
+                      static_cast<unsigned>(pool_after_flush),
+                      static_cast<unsigned>(pool_after_eye1));
         }
     }
     t_in_drl_pass = false;
@@ -1982,6 +2026,7 @@ DWORD WINAPI InitThread(LPVOID) {
     g_set_device_reset_needed = reinterpret_cast<Dx11SetDeviceResetNeededFn>(base + g_offsets.dx11_set_device_reset_needed_rva);
     g_render_layer_static = base + g_offsets.render_layer_ptr_rva;
     g_render_layer_flush = reinterpret_cast<RenderLayerFlushFn>(base + g_offsets.render_layer_flush_rva);
+    g_render_pass_pool_count_addr = base + g_offsets.render_pass_pool_count_rva;
     g_ktu_get_player = reinterpret_cast<KtuGetPlayerFn>(base + g_offsets.ktu_get_player_rva);
     g_actor_get_world_matrix = reinterpret_cast<ActorGetWorldMatrixFn>(base + g_offsets.actor_get_world_matrix_rva);
 
