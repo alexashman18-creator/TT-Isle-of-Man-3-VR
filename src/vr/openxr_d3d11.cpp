@@ -818,8 +818,10 @@ bool OpenXrD3D11::EnsureLeftEyeCopy(ID3D11Texture2D* backbuffer) {
         return true;
     }
 
-    SafeRelease(left_eye_srv_);
-    SafeRelease(left_eye_tex_);
+    RetireResource(left_eye_srv_);
+    RetireResource(left_eye_tex_);
+    left_eye_srv_ = nullptr;
+    left_eye_tex_ = nullptr;
 
     D3D11_TEXTURE2D_DESC cdesc{};
     cdesc.Width = desc.Width;
@@ -1323,7 +1325,7 @@ bool OpenXrD3D11::EnsureHandsRenderer() {
 
 bool OpenXrD3D11::EnsureHudSwapchain(uint32_t w, uint32_t h) {
     if (hud_sc_ != XR_NULL_HANDLE && hud_w_ == w && hud_h_ == h) return true;
-    for (auto* rtv : hud_rtvs_) SafeRelease(rtv);
+    for (auto* rtv : hud_rtvs_) RetireResource(rtv);
     hud_rtvs_.clear();
     if (hud_sc_ != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
         pfn_destroy_swapchain_(hud_sc_);
@@ -1366,6 +1368,170 @@ bool OpenXrD3D11::EnsureHudSwapchain(uint32_t w, uint32_t h) {
     hud_w_ = w;
     hud_h_ = h;
     Log::Line("[hud] Created OpenXR HUD quad swapchain: %ux%u (%u images)", w, h, img_count);
+    return true;
+}
+
+
+void OpenXrD3D11::StopForShutdown(const char* why) {
+    if (stopped_) return;
+    stopped_ = true;
+    session_running_ = false;
+    Log::Line("[openxr] Frame submission stopped (%s); no further XR/D3D work from the mod", why ? why : "?");
+}
+
+void OpenXrD3D11::RetireResource(IUnknown* r) {
+    if (!r) return;
+    retired_.push_back({r, frame_serial_, GetTickCount64()});
+}
+
+// Deferred destruction: resources replaced mid-run (HUD swapchain RTVs, dual-stereo capture)
+// are released only after several frames and >= 500 ms, so the GPU / compositor can never
+// still be using them.
+void OpenXrD3D11::PumpRetiredResources(bool force) {
+    const ULONGLONG now = GetTickCount64();
+    for (auto it = retired_.begin(); it != retired_.end();) {
+        if (force || (frame_serial_ >= it->frame + 8 && now - it->tick >= 500)) {
+            if (it->ptr) it->ptr->Release();
+            it = retired_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool OpenXrD3D11::EnsureCinemaSwapchain() {
+    if (cinema_sc_ != XR_NULL_HANDLE) return true;
+    if (cinema_failed_ || !session_ || !device_ || !pfn_create_swapchain_ || !pfn_enum_sc_images_) return false;
+
+    XrSwapchainCreateInfo scci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    scci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    scci.format = swapchain_format_;
+    scci.sampleCount = 1;
+    scci.width = kCinemaWidth;
+    scci.height = kCinemaHeight;
+    scci.faceCount = 1;
+    scci.arraySize = 1;
+    scci.mipCount = 1;
+    const XrResult r = pfn_create_swapchain_(session_, &scci, &cinema_sc_);
+    if (XR_FAILED(r) || cinema_sc_ == XR_NULL_HANDLE) {
+        Log::Line("[cinema] Failed to create 16:9 cinema swapchain (res=%d); falling back to eye swapchain", static_cast<int>(r));
+        cinema_sc_ = XR_NULL_HANDLE;
+        cinema_failed_ = true;
+        return false;
+    }
+    uint32_t img_count = 0;
+    pfn_enum_sc_images_(cinema_sc_, 0, &img_count, nullptr);
+    cinema_images_.assign(img_count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+    pfn_enum_sc_images_(cinema_sc_, img_count, &img_count,
+                        reinterpret_cast<XrSwapchainImageBaseHeader*>(cinema_images_.data()));
+    cinema_rtvs_.assign(img_count, nullptr);
+    D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
+    rtvd.Format = static_cast<DXGI_FORMAT>(swapchain_format_);
+    rtvd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    for (uint32_t i = 0; i < img_count && i < cinema_images_.size(); ++i) {
+        device_->CreateRenderTargetView(cinema_images_[i].texture, &rtvd, &cinema_rtvs_[i]);
+    }
+    Log::Line("[cinema] Created 16:9 cinema swapchain %ux%u (%u images)", kCinemaWidth, kCinemaHeight, img_count);
+    return true;
+}
+
+// Draws the mono backbuffer fitted (aspect preserved, never stretched) into the 16:9 cinema
+// image, centred, with black bars.
+bool OpenXrD3D11::BlitCinemaLetterbox(ID3D11Texture2D* backbuffer, ID3D11RenderTargetView* dst_rtv) {
+    if (!dst_rtv || !backbuffer || !context_ || !blit_vs_ || !blit_ps_) return false;
+    if (!EnsureStagingCopy(backbuffer)) return false;
+    context_->CopyResource(copy_tex_, backbuffer);
+
+    const float dw = static_cast<float>(kCinemaWidth);
+    const float dh = static_cast<float>(kCinemaHeight);
+    const float src_aspect = (copy_w_ > 0 && copy_h_ > 0)
+        ? static_cast<float>(copy_w_) / static_cast<float>(copy_h_) : (16.0f / 9.0f);
+    float vw = dw, vh = dh;
+    if (src_aspect > dw / dh) {
+        vh = dw / src_aspect;          // wider than 16:9 -> bars top/bottom
+    } else {
+        vw = dh * src_aspect;          // taller than 16:9 -> bars left/right
+    }
+    const float vx = 0.5f * (dw - vw);
+    const float vy = 0.5f * (dh - vh);
+
+    // Save state
+    ID3D11RenderTargetView* p_rtv = nullptr;
+    ID3D11DepthStencilView* p_dsv = nullptr;
+    context_->OMGetRenderTargets(1, &p_rtv, &p_dsv);
+    UINT pvc = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    D3D11_VIEWPORT pvp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+    context_->RSGetViewports(&pvc, pvp);
+    ID3D11VertexShader* p_vs = nullptr;
+    ID3D11PixelShader* p_ps = nullptr;
+    ID3D11GeometryShader* p_gs = nullptr;
+    context_->VSGetShader(&p_vs, nullptr, nullptr);
+    context_->PSGetShader(&p_ps, nullptr, nullptr);
+    context_->GSGetShader(&p_gs, nullptr, nullptr);
+    ID3D11ShaderResourceView* p_srv = nullptr;
+    ID3D11SamplerState* p_samp = nullptr;
+    ID3D11Buffer* p_cb = nullptr;
+    context_->PSGetShaderResources(0, 1, &p_srv);
+    context_->PSGetSamplers(0, 1, &p_samp);
+    context_->PSGetConstantBuffers(0, 1, &p_cb);
+    ID3D11RasterizerState* p_rs = nullptr;
+    ID3D11DepthStencilState* p_dss = nullptr;
+    UINT p_sten = 0;
+    context_->RSGetState(&p_rs);
+    context_->OMGetDepthStencilState(&p_dss, &p_sten);
+    ID3D11BlendState* p_bs = nullptr;
+    float p_bf[4]{};
+    UINT p_mask = 0;
+    context_->OMGetBlendState(&p_bs, p_bf, &p_mask);
+    ID3D11InputLayout* p_il = nullptr;
+    context_->IAGetInputLayout(&p_il);
+    D3D11_PRIMITIVE_TOPOLOGY p_topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    context_->IAGetPrimitiveTopology(&p_topo);
+
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    context_->ClearRenderTargetView(dst_rtv, black);
+    context_->OMSetRenderTargets(1, &dst_rtv, nullptr);
+    D3D11_VIEWPORT vp{vx, vy, vw, vh, 0.0f, 1.0f};
+    context_->RSSetViewports(1, &vp);
+    context_->RSSetState(blit_rs_);
+    context_->OMSetDepthStencilState(blit_dss_, 0);
+    const float bf[4] = {0, 0, 0, 0};
+    context_->OMSetBlendState(blit_bs_, bf, 0xFFFFFFFFu);
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(blit_vs_, nullptr, 0);
+    context_->GSSetShader(nullptr, nullptr, 0);
+    context_->HSSetShader(nullptr, nullptr, 0);
+    context_->DSSetShader(nullptr, nullptr, 0);
+    struct P { float tx, ty, sh, fx, vg, ha, p0, p1; } params{
+        1.0f / static_cast<float>(copy_w_ ? copy_w_ : 1), 1.0f / static_cast<float>(copy_h_ ? copy_h_ : 1),
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    context_->UpdateSubresource(blit_cb_, 0, nullptr, &params, 0, 0);
+    context_->PSSetShader(blit_ps_, nullptr, 0);
+    context_->PSSetConstantBuffers(0, 1, &blit_cb_);
+    context_->PSSetShaderResources(0, 1, &copy_srv_);
+    context_->PSSetSamplers(0, 1, &blit_sampler_);
+    context_->Draw(3, 0);
+    ID3D11ShaderResourceView* ns = nullptr;
+    context_->PSSetShaderResources(0, 1, &ns);
+
+    // Restore state
+    context_->OMSetRenderTargets(1, &p_rtv, p_dsv);
+    context_->RSSetViewports(pvc, pvp);
+    context_->RSSetState(p_rs);
+    context_->OMSetDepthStencilState(p_dss, p_sten);
+    context_->OMSetBlendState(p_bs, p_bf, p_mask);
+    context_->IASetInputLayout(p_il);
+    context_->IASetPrimitiveTopology(p_topo);
+    context_->VSSetShader(p_vs, nullptr, 0);
+    context_->PSSetShader(p_ps, nullptr, 0);
+    context_->GSSetShader(p_gs, nullptr, 0);
+    context_->PSSetConstantBuffers(0, 1, &p_cb);
+    context_->PSSetShaderResources(0, 1, &p_srv);
+    context_->PSSetSamplers(0, 1, &p_samp);
+    SafeRelease(p_rtv); SafeRelease(p_dsv); SafeRelease(p_vs); SafeRelease(p_ps); SafeRelease(p_gs);
+    SafeRelease(p_srv); SafeRelease(p_samp); SafeRelease(p_cb); SafeRelease(p_rs);
+    SafeRelease(p_dss); SafeRelease(p_bs); SafeRelease(p_il);
     return true;
 }
 
@@ -1429,7 +1595,13 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                                       float vignette_strength,
                                       const HudQuadLayerParams* hud_layer,
                                       const HandsRenderParams* hands_params) {
-    if (!initialized_ || !session_running_ || !backbuffer) return false;
+    if (stopped_ || !initialized_ || !session_running_ || !backbuffer) return false;
+    if (device_ && FAILED(device_->GetDeviceRemovedReason())) {
+        StopForShutdown("D3D11 device removed");
+        return false;
+    }
+    ++frame_serial_;
+    PumpRetiredResources();
     eye_index = (eye_index == 1) ? 1 : 0;
 
     EnsurePerfQueries();
@@ -1502,29 +1674,43 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
 
     if (fs.shouldRender) {
         if (use_cinema_quad) {
+            // Cinema: dedicated 16:9 swapchain, mono backbuffer fitted (never stretched).
+            const bool have_cinema = EnsureCinemaSwapchain();
+            XrSwapchain target_sc = have_cinema ? cinema_sc_ : eyes_[0].handle;
             uint32_t img_idx = 0;
             XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-            if (XR_SUCCEEDED(pfn_acquire_sc_image_(eyes_[0].handle, &ai, &img_idx))) {
+            const bool acquired = XR_SUCCEEDED(pfn_acquire_sc_image_(target_sc, &ai, &img_idx));
+            bool waited = false, drew = false, released = false;
+            if (acquired) {
                 XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                 wi.timeout = XR_INFINITE_DURATION;
-                if (XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[0].handle, &wi))) {
-                    const float menu_sharpen = (sharpen_strength > 0.25f) ? 0.25f : sharpen_strength;
-                    BlitTextureToRtv(backbuffer, eyes_[0].rtvs[img_idx], rec_width_, rec_height_, false, menu_sharpen);
+                waited = XR_SUCCEEDED(pfn_wait_sc_image_(target_sc, &wi));
+                if (waited) {
+                    if (have_cinema) {
+                        if (img_idx < cinema_rtvs_.size() && cinema_rtvs_[img_idx]) {
+                            drew = BlitCinemaLetterbox(backbuffer, cinema_rtvs_[img_idx]);
+                        }
+                    } else if (img_idx < eyes_[0].rtvs.size() && eyes_[0].rtvs[img_idx]) {
+                        const float menu_sharpen = (sharpen_strength > 0.25f) ? 0.25f : sharpen_strength;
+                        drew = BlitTextureToRtv(backbuffer, eyes_[0].rtvs[img_idx], rec_width_, rec_height_, false, menu_sharpen);
+                    }
                 }
                 XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                pfn_release_sc_image_(eyes_[0].handle, &ri);
-                eyes_[0].has_submitted_once = true;
-
-                const float aspect = (copy_h_ > 0)
-                    ? (static_cast<float>(copy_w_) / static_cast<float>(copy_h_))
-                    : (16.0f / 9.0f);
+                released = XR_SUCCEEDED(pfn_release_sc_image_(target_sc, &ri));
+            }
+            if (acquired && waited && drew && released) {
+                const uint32_t img_w = have_cinema ? kCinemaWidth : rec_width_;
+                const uint32_t img_h = have_cinema ? kCinemaHeight : rec_height_;
+                const float aspect = have_cinema
+                    ? (16.0f / 9.0f)
+                    : ((copy_h_ > 0) ? (static_cast<float>(copy_w_) / static_cast<float>(copy_h_)) : (16.0f / 9.0f));
                 quad_layer.space = local_space_;
                 quad_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-                quad_layer.subImage.swapchain = eyes_[0].handle;
+                quad_layer.subImage.swapchain = target_sc;
                 quad_layer.subImage.imageRect.offset = {0, 0};
                 quad_layer.subImage.imageRect.extent = {
-                    static_cast<int32_t>(rec_width_),
-                    static_cast<int32_t>(rec_height_),
+                    static_cast<int32_t>(img_w),
+                    static_cast<int32_t>(img_h),
                 };
                 quad_layer.subImage.imageArrayIndex = 0;
                 quad_layer.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -1541,13 +1727,17 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
             }
         } else if (dual_eye && left_eye_srv_) {
             // Same-frame dual-eye stereo: blit Left from persistent capture texture, Right from backbuffer
+            bool eye_ok[2] = {false, false};
             for (int e = 0; e < 2; ++e) {
                 uint32_t img_idx = 0;
                 XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-                if (XR_SUCCEEDED(pfn_acquire_sc_image_(eyes_[e].handle, &ai, &img_idx))) {
+                const bool acquired = XR_SUCCEEDED(pfn_acquire_sc_image_(eyes_[e].handle, &ai, &img_idx));
+                bool waited = false, released = false;
+                if (acquired) {
                     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                     wi.timeout = XR_INFINITE_DURATION;
-                    if (XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[e].handle, &wi))) {
+                    waited = XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[e].handle, &wi));
+                    if (waited && img_idx < eyes_[e].rtvs.size() && eyes_[e].rtvs[img_idx]) {
                         const EyePoseState& ep_now = ((e == 0) ? left_or_single_pose : right_pose).valid
                                                    ? ((e == 0) ? left_or_single_pose : right_pose)
                                                    : latest_views_[e];
@@ -1565,14 +1755,17 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                         }
                     }
                     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                    pfn_release_sc_image_(eyes_[e].handle, &ri);
+                    released = XR_SUCCEEDED(pfn_release_sc_image_(eyes_[e].handle, &ri));
+                }
+                eye_ok[e] = acquired && waited && released;
+                if (eye_ok[e]) {
                     eyes_[e].has_submitted_once = true;
                     const EyePoseState& ep = (e == 0) ? left_or_single_pose : right_pose;
                     eyes_[e].submitted_pose = ep.valid ? ep : latest_views_[e];
                 }
             }
 
-            if (eyes_[0].has_submitted_once && eyes_[1].has_submitted_once && latest_views_[0].valid) {
+            if (eye_ok[0] && eye_ok[1] && eyes_[0].has_submitted_once && eyes_[1].has_submitted_once && latest_views_[0].valid) {
                 for (int e = 0; e < 2; ++e) {
                     const EyePoseState& ep = eyes_[e].submitted_pose.valid ? eyes_[e].submitted_pose : latest_views_[e];
                     proj_views[e].pose = ep.pose;
@@ -1590,19 +1783,22 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                 proj_layer.views = proj_views;
                 layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj_layer);
             }
-        } else {
             // AFR fallback: one eye updated per game frame
             const int eyes_to_update[2] = {eye_index, 1 - eye_index};
             const int update_count = eyes_[1 - eye_index].has_submitted_once ? 1 : 2;
+            bool afr_ok = true;
 
             for (int u = 0; u < update_count; ++u) {
                 const int e = eyes_to_update[u];
                 uint32_t img_idx = 0;
                 XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-                if (XR_SUCCEEDED(pfn_acquire_sc_image_(eyes_[e].handle, &ai, &img_idx))) {
+                const bool acquired = XR_SUCCEEDED(pfn_acquire_sc_image_(eyes_[e].handle, &ai, &img_idx));
+                bool waited = false, released = false;
+                if (acquired) {
                     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                     wi.timeout = XR_INFINITE_DURATION;
-                    if (XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[e].handle, &wi))) {
+                    waited = XR_SUCCEEDED(pfn_wait_sc_image_(eyes_[e].handle, &wi));
+                    if (waited && img_idx < eyes_[e].rtvs.size() && eyes_[e].rtvs[img_idx]) {
                         const EyePoseState& ep_now = (e == eye_index && left_or_single_pose.valid)
                                                    ? left_or_single_pose : latest_views_[e];
                         BlitTextureToRtv(backbuffer, eyes_[e].rtvs[img_idx], rec_width_, rec_height_,
@@ -1613,15 +1809,19 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                         }
                     }
                     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                    pfn_release_sc_image_(eyes_[e].handle, &ri);
+                    released = XR_SUCCEEDED(pfn_release_sc_image_(eyes_[e].handle, &ri));
+                }
+                if (acquired && waited && released) {
                     eyes_[e].has_submitted_once = true;
                     eyes_[e].submitted_pose = (e == eye_index && left_or_single_pose.valid)
                                             ? left_or_single_pose
                                             : latest_views_[e];
+                } else {
+                    afr_ok = false;
                 }
             }
 
-            if (eyes_[0].has_submitted_once && eyes_[1].has_submitted_once && latest_views_[0].valid) {
+            if (afr_ok && eyes_[0].has_submitted_once && eyes_[1].has_submitted_once && latest_views_[0].valid) {
                 for (int e = 0; e < 2; ++e) {
                     const EyePoseState& ep = eyes_[e].submitted_pose.valid ? eyes_[e].submitted_pose : latest_views_[e];
                     proj_views[e].pose = ep.pose;
@@ -1646,15 +1846,20 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
             && EnsureHudSwapchain(hud_layer->width, hud_layer->height)) {
             uint32_t img_idx = 0;
             XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-            if (XR_SUCCEEDED(pfn_acquire_sc_image_(hud_sc_, &ai, &img_idx))) {
+            const bool h_acq = XR_SUCCEEDED(pfn_acquire_sc_image_(hud_sc_, &ai, &img_idx));
+            bool h_wait = false, h_drew = false, h_rel = false;
+            if (h_acq) {
                 XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                 wi.timeout = XR_INFINITE_DURATION;
-                if (XR_SUCCEEDED(pfn_wait_sc_image_(hud_sc_, &wi)) && img_idx < hud_rtvs_.size() && hud_rtvs_[img_idx]) {
-                    BlitSrvToRtv(hud_layer->srv, hud_layer->width, hud_layer->height,
-                                 hud_rtvs_[img_idx], hud_w_, hud_h_, false, 0.0f, 0.0f, true);
+                h_wait = XR_SUCCEEDED(pfn_wait_sc_image_(hud_sc_, &wi));
+                if (h_wait && img_idx < hud_rtvs_.size() && hud_rtvs_[img_idx]) {
+                    h_drew = BlitSrvToRtv(hud_layer->srv, hud_layer->width, hud_layer->height,
+                                          hud_rtvs_[img_idx], hud_w_, hud_h_, false, 0.0f, 0.0f, true);
                 }
                 XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                pfn_release_sc_image_(hud_sc_, &ri);
+                h_rel = XR_SUCCEEDED(pfn_release_sc_image_(hud_sc_, &ri));
+            }
+            if (h_acq && h_wait && h_drew && h_rel) {
 
                 hud_quad_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                 hud_quad_layer.space = local_space_;
@@ -1677,10 +1882,13 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
         if (overlay_rgba && overlay_w > 0 && overlay_h > 0 && EnsureOverlaySwapchain(overlay_w, overlay_h)) {
             uint32_t img_idx = 0;
             XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-            if (XR_SUCCEEDED(pfn_acquire_sc_image_(overlay_sc_, &ai, &img_idx))) {
+            const bool o_acq = XR_SUCCEEDED(pfn_acquire_sc_image_(overlay_sc_, &ai, &img_idx));
+            bool o_wait = false, o_rel = false;
+            if (o_acq) {
                 XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                 wi.timeout = XR_INFINITE_DURATION;
-                if (XR_SUCCEEDED(pfn_wait_sc_image_(overlay_sc_, &wi))) {
+                o_wait = XR_SUCCEEDED(pfn_wait_sc_image_(overlay_sc_, &wi));
+                if (o_wait && img_idx < overlay_images_.size() && overlay_images_[img_idx].texture) {
                     const uint32_t* upload_ptr = overlay_rgba;
                     if (overlay_is_bgra_) {
                         const size_t n = static_cast<size_t>(overlay_w) * overlay_h;
@@ -1696,7 +1904,9 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                                                 upload_ptr, overlay_w * 4, 0);
                 }
                 XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                pfn_release_sc_image_(overlay_sc_, &ri);
+                o_rel = XR_SUCCEEDED(pfn_release_sc_image_(overlay_sc_, &ri));
+            }
+            if (o_acq && o_wait && o_rel) {
 
                 menu_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                 menu_layer.space = local_space_;
@@ -1733,7 +1943,18 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
     fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     fei.layerCount = layer_count;
     fei.layers = (layer_count > 0) ? layers : nullptr;
-    pfn_end_frame_(session_, &fei);
+    const XrResult end_res = pfn_end_frame_(session_, &fei);
+    if (XR_FAILED(end_res)) {
+        static int end_fail_logs = 0;
+        if (end_fail_logs < 10) {
+            ++end_fail_logs;
+            Log::Line("[openxr] xrEndFrame failed (res=%d, layers=%u)", static_cast<int>(end_res), layer_count);
+        }
+        if (IsLostXrResult(end_res)) {
+            TearDownXr(end_res == XR_ERROR_INSTANCE_LOST, true);
+            next_retry_tick_ = GetTickCount64() + kXrRetryIntervalMs;
+        }
+    }
     QueryPerformanceCounter(&qt2);
 
     // Poll oldest completed GPU timestamp query (non-blocking) and start next frame's GPU query
@@ -1857,6 +2078,15 @@ void OpenXrD3D11::TearDownXr(bool destroy_instance, bool lost) {
     hud_w_ = hud_h_ = 0;
     overlay_h_ = 0;
 
+    for (auto* rtv : cinema_rtvs_) SafeRelease(rtv);
+    cinema_rtvs_.clear();
+    cinema_images_.clear();
+    if (cinema_sc_ != XR_NULL_HANDLE && pfn_destroy_swapchain_) {
+        pfn_destroy_swapchain_(cinema_sc_);
+    }
+    cinema_sc_ = XR_NULL_HANDLE;
+    cinema_failed_ = false;
+
     for (int e = 0; e < 2; ++e) {
         for (auto*& rtv : eyes_[e].rtvs) SafeRelease(rtv);
         eyes_[e].rtvs.clear();
@@ -1906,6 +2136,7 @@ void OpenXrD3D11::TearDownXr(bool destroy_instance, bool lost) {
 }
 
 void OpenXrD3D11::Shutdown() {
+    PumpRetiredResources(true);
     ReleasePerfQueries();
     SafeRelease(left_eye_srv_);
     SafeRelease(left_eye_tex_);

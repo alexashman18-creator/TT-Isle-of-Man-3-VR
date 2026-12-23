@@ -205,6 +205,8 @@ int __fastcall Dx11DeviceResetWindowDetour(void* video_device, void* win32_windo
 void __fastcall GetWindowClientSizeDetour(HWND hwnd, int* out_w, int* out_h) {
     g_orig_get_window_client_size(hwnd, out_w, out_h);
     if (!t_in_device_reset || !g_cfg.force_vr_resolution || !out_w || !out_h) return;
+    // Cinema (logos, intros, menus, replays): keep the game's own desktop resolution.
+    if (!g_vr_camera_enabled.load()) return;
     if (*out_w < 640 || *out_h < 480) return;
     int target_w = 0, target_h = 0;
     if (!ComputeTargetVrRenderSize(target_w, target_h)) return;
@@ -357,7 +359,12 @@ struct DetectInputs {
     int is_main_menu = -1;
     char hfsm_state[128] = {};
     int hfsm_ok = 0;
+    int cinema_level = 0;       // ENTRY / INTROMOVIE / MAIN / empty level name
+    int helmet_recent = 0;      // HelmetPlacement ran within the last 0.5 s
+    int helmet_required = 0;    // helmet signal confirmed to fire while riding (fallback-safe)
 };
+std::atomic<ULONGLONG> g_last_helmet_tick{0};
+bool g_helmet_seen_while_riding = false;
 DetectInputs g_det{};
 std::uintptr_t g_last_main_view_cam = 0;
 ULONGLONG g_last_main_view_tick = 0;
@@ -436,6 +443,27 @@ bool ReadHfsmStateName(std::uintptr_t pa_engine, char* out, std::size_t cap) {
     return ReadStdString(st + 0x40, out, cap);
 }
 
+// Boot level / attract ride (ENTRY), intro movies, main menu (MAIN) and "no level yet" are
+// always shown on the cinema screen, never in stereo VR.
+bool LevelIsCinemaOnly(const char* name) {
+    if (!name || !name[0]) return true;
+    char up[256];
+    std::size_t i = 0;
+    for (; name[i] && i < sizeof(up) - 1; ++i) up[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[i])));
+    up[i] = '\0';
+    // Normalise backslashes to slashes.
+    for (std::size_t k = 0; k < i; ++k) if (up[k] == '\\') up[k] = '/';
+    auto component_or_file = [&](const char* stem) {
+        const std::string sl = std::string("/") + stem + "/";
+        const std::string fl = std::string("/") + stem + ".PLM";
+        const std::string bare = std::string(stem) + ".PLM";
+        return std::strstr(up, sl.c_str()) != nullptr || std::strstr(up, fl.c_str()) != nullptr
+            || std::strcmp(up, bare.c_str()) == 0;
+    };
+    if (std::strstr(up, "INTROMOVIE") != nullptr) return true;
+    return component_or_file("ENTRY") || component_or_file("MAIN");
+}
+
 bool HfsmStateIsNonRiding(const char* name) {
     if (!name || !name[0]) return false;
     char lower[128];
@@ -504,6 +532,20 @@ bool DetectGameplayState(const char*& out_reason) {
     if (sig != 1 && d.is_main_menu != 0) fail(d.is_main_menu > 0 ? "main_menu_level" : "level_unknown");
     if (sig != 0 && d.hfsm_ok && HfsmStateIsNonRiding(d.hfsm_state)) fail("hfsm_menu_state");
 
+    // Boot/attract (ENTRY), intro movies, main menu and no level: always cinema.
+    d.cinema_level = LevelIsCinemaOnly(d.level_name) ? 1 : 0;
+    if (d.cinema_level) fail(d.level_name[0] ? "cinema_level" : "no_level");
+
+    // HelmetPlacement recency: only enforced once the hook has been seen firing while all the
+    // other riding signals were true, so if it never fires while riding it can never block VR.
+    {
+        const ULONGLONG ht = g_last_helmet_tick.load();
+        d.helmet_recent = (ht != 0 && now - ht < 500) ? 1 : 0;
+        if (riding && d.helmet_recent && !d.cinema_level) g_helmet_seen_while_riding = true;
+        d.helmet_required = g_helmet_seen_while_riding ? 1 : 0;
+        if (g_helmet_seen_while_riding && !d.helmet_recent) fail("no_recent_helmet_placement");
+    }
+
     g_det = d;
     out_reason = reason;
     return riding;
@@ -528,7 +570,7 @@ void LogDetectDiagnostics(bool gameplay, const char* reason, bool changed) {
     last_tick = now;
     Log::Line("[detect] %s riding=%d reason=%s | gui=%p curMenu=%p guiPaused=%d | paEng=%p appPaused=%d loading=%p loadingActive=%d"
               " | players=%d ktuCam=%p playerGfxCam=%p mainViewCam=%p mainViewRecent=%d | auto=%d override=%d vrCam=%d"
-              " | levelName=%s isMainMenu=%d hfsmState=%s signal=%s",
+              " | levelName=%s isMainMenu=%d hfsmState=%s signal=%s | cinemaLevel=%d helmetRecent=%d helmetRequired=%d",
               changed ? "CHANGE" : "tick",
               gameplay ? 1 : 0, reason,
               reinterpret_cast<void*>(d.gui_mgr), reinterpret_cast<void*>(d.cur_menu), d.gui_paused,
@@ -540,7 +582,8 @@ void LogDetectDiagnostics(bool gameplay, const char* reason, bool changed) {
               g_vr_camera_enabled.load() ? 1 : 0,
               d.level_name[0] ? d.level_name : "-", d.is_main_menu,
               d.hfsm_ok ? d.hfsm_state : "-",
-              g_cfg.auto_switch_signal == 1 ? "hfsm" : (g_cfg.auto_switch_signal == 2 ? "both" : "level"));
+              g_cfg.auto_switch_signal == 1 ? "hfsm" : (g_cfg.auto_switch_signal == 2 ? "both" : "level"),
+              d.cinema_level, d.helmet_recent, d.helmet_required);
 }
 
 void SetVrCameraEnabled(bool on, const char* why) {
@@ -576,7 +619,7 @@ void UpdateAutoSwitch() {
         candidate_since = now;
     }
     if (candidate != stable) {
-        const ULONGLONG need = candidate ? 250 : 150;  // enter VR after 250 ms stable, leave after 150 ms
+        const ULONGLONG need = candidate ? 1500 : 150;  // enter VR after 1.5 s stable riding, leave after 150 ms
         if (now - candidate_since >= need) {
             stable = candidate;
             changed = true;
@@ -720,12 +763,44 @@ void FlushPlayAllRenderLayer() {
     }
 }
 
+struct RetiredHudTarget { IUnknown* ptr; ULONGLONG tick; };
+RetiredHudTarget g_retired_hud[24]{};
+int g_retired_hud_n = 0;
+
+void RetireHudTarget(IUnknown* p) {
+    if (!p) return;
+    if (g_retired_hud_n >= 24) {
+        // Extremely unlikely: flush the oldest.
+        if (g_retired_hud[0].ptr) g_retired_hud[0].ptr->Release();
+        for (int i = 1; i < g_retired_hud_n; ++i) g_retired_hud[i - 1] = g_retired_hud[i];
+        --g_retired_hud_n;
+    }
+    g_retired_hud[g_retired_hud_n++] = {p, GetTickCount64()};
+}
+
+void PumpRetiredHudTargets() {
+    const ULONGLONG now = GetTickCount64();
+    int w = 0;
+    for (int i = 0; i < g_retired_hud_n; ++i) {
+        if (now - g_retired_hud[i].tick >= 1000) {
+            if (g_retired_hud[i].ptr) g_retired_hud[i].ptr->Release();
+        } else {
+            g_retired_hud[w++] = g_retired_hud[i];
+        }
+    }
+    g_retired_hud_n = w;
+}
+
 bool EnsureHudCaptureTarget(uint32_t w, uint32_t h) {
     if (w < 64 || h < 64) return false;
     if (g_hud_rtv && g_hud_srv && g_hud_w == w && g_hud_h == h) return true;
-    if (g_hud_srv) { g_hud_srv->Release(); g_hud_srv = nullptr; }
-    if (g_hud_rtv) { g_hud_rtv->Release(); g_hud_rtv = nullptr; }
-    if (g_hud_tex) { g_hud_tex->Release(); g_hud_tex = nullptr; }
+    // Deferred destruction: keep the old target alive for a few frames (see PumpRetiredHudTargets).
+    RetireHudTarget(g_hud_srv);
+    RetireHudTarget(g_hud_rtv);
+    RetireHudTarget(g_hud_tex);
+    g_hud_srv = nullptr;
+    g_hud_rtv = nullptr;
+    g_hud_tex = nullptr;
     g_hud_w = g_hud_h = 0;
 
     ID3D11Device* dev = g_xr.Device();
@@ -1230,6 +1305,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
 }
 
 int __fastcall HelmetPlacementDetour(void* rider) {
+    g_last_helmet_tick.store(GetTickCount64());
     std::uintptr_t helmet = 0;
     SafeRead(reinterpret_cast<std::uintptr_t>(rider) + g_offsets.rider_helmet_actor, helmet);
     t_placing_helmet = helmet;
@@ -1298,18 +1374,63 @@ void EnsureGameWindowFocus(const char* reason) {
               reason, ok ? 1 : 0, (GetForegroundWindow() == g_game_hwnd) ? 1 : 0);
 }
 
+// Set when the game is exiting / its swapchain or device is going away: no more XR frames.
+std::atomic<bool> g_xr_submit_stopped{false};
+IDXGISwapChain* g_present_swapchain = nullptr;  // identity only, never dereferenced after change
+ID3D11Device* g_present_device = nullptr;       // identity only
+HWND g_present_hwnd = nullptr;
+
+void StopVrSubmission(const char* why) {
+    if (g_xr_submit_stopped.exchange(true)) return;
+    g_xr.StopForShutdown(why);
+    g_active_swapchain = nullptr;
+    g_dual_left_captured = false;
+    g_dual_ready = false;
+    g_input.ReleaseVirtualPad();
+    Log::Line("[vr] Stopped VR frame submission: %s", why);
+}
+
 HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
     if (t_in_present || !g_cfg.enabled) {
         return g_orig_present(pSwapChain, SyncInterval, Flags);
     }
     t_in_present = true;
+    PumpRetiredHudTargets();
 
-    g_active_swapchain = pSwapChain;
+    if (!g_xr_submit_stopped.load()) {
+        // Game window closed / destroyed -> the game is shutting down.
+        if (g_present_hwnd && !IsWindow(g_present_hwnd)) {
+            StopVrSubmission("game window closed");
+        }
+        // A different swapchain or device presented: the previous one is being torn down
+        // (device reset with recreation, device lost). Drop cached pointers to it.
+        ID3D11Device* sc_dev = nullptr;
+        if (SUCCEEDED(pSwapChain->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&sc_dev))) && sc_dev) {
+            sc_dev->Release();
+        }
+        if (g_present_swapchain && (g_present_swapchain != pSwapChain || (sc_dev && g_present_device && sc_dev != g_present_device))) {
+            Log::Line("[dx11] Present on a new swapchain/device (%p -> %p); dropping cached swapchain state",
+                      static_cast<void*>(g_present_swapchain), static_cast<void*>(pSwapChain));
+            g_active_swapchain = nullptr;
+            g_dual_left_captured = false;
+            g_dual_ready = false;
+            g_hud_captured_this_frame = false;
+            g_vr_resize_triggered.store(false);
+        }
+        if (sc_dev && FAILED(sc_dev->GetDeviceRemovedReason())) {
+            StopVrSubmission("D3D11 device removed");
+        }
+        g_present_swapchain = pSwapChain;
+        if (sc_dev) g_present_device = sc_dev;
+    }
+
+    g_active_swapchain = g_xr_submit_stopped.load() ? nullptr : pSwapChain;
 
     if (!g_game_hwnd) {
         DXGI_SWAP_CHAIN_DESC scd{};
         if (SUCCEEDED(pSwapChain->GetDesc(&scd)) && scd.OutputWindow) {
             g_game_hwnd = scd.OutputWindow;
+            g_present_hwnd = scd.OutputWindow;
             Log::Line("[input] Captured TT3 OutputWindow HWND=%p", static_cast<void*>(g_game_hwnd));
         }
     }
@@ -1360,7 +1481,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
         // stale Quest controller / menu-suppression state never blocks the real gamepad.
         g_input.ReleaseVirtualPad();
     }
-    if (g_xr.IsInitialized() && g_xr.IsSessionRunning()) {
+    if (!g_xr_submit_stopped.load() && g_xr.IsInitialized() && g_xr.IsSessionRunning()) {
             if (g_xr.Device() && g_xr.Context()) {
                 SyncFeatureHooks(g_xr.Device(), g_xr.Context());
             }
@@ -1557,23 +1678,45 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     eye = g_rendered_eye;
                     pose = g_rendered_pose;
                 }
-                if (g_cfg.force_vr_resolution && !g_vr_resize_triggered.load()) {
+                if (g_cfg.force_vr_resolution) {
+                    // VR render resolution only while stereo VR is active; cinema uses the desktop size.
+                    static bool applied_vr_res = false;
+                    static ULONGLONG last_reset_req = 0;
+                    const bool want_vr_res = g_vr_camera_enabled.load() && !use_cinema;
                     D3D11_TEXTURE2D_DESC bbd{};
                     bb->GetDesc(&bbd);
                     int target_w = 0, target_h = 0;
+                    const ULONGLONG now_rs = GetTickCount64();
+                    if (want_vr_res != applied_vr_res) {
+                        applied_vr_res = want_vr_res;
+                        last_reset_req = 0;
+                        g_vr_resize_triggered.store(false);
+                    }
                     if (ComputeTargetVrRenderSize(target_w, target_h) && bbd.Width > 640) {
-                        if (static_cast<int>(bbd.Width) == target_w && static_cast<int>(bbd.Height) == target_h) {
-                            g_vr_resize_triggered.store(true);
-                        } else if (g_get_video_device && g_set_device_reset_needed) {
+                        const bool is_vr_size = static_cast<int>(bbd.Width) == target_w && static_cast<int>(bbd.Height) == target_h;
+                        bool need_reset = false;
+                        if (want_vr_res) {
+                            if (is_vr_size) g_vr_resize_triggered.store(true);
+                            else need_reset = true;
+                        } else if (is_vr_size && target_w != target_h) {
+                            // Back in cinema but still at the (non-16:9) VR eye size: restore desktop size.
+                            need_reset = true;
+                        }
+                        if (need_reset && (last_reset_req == 0 || now_rs - last_reset_req > 2000)
+                            && g_get_video_device && g_set_device_reset_needed) {
                             void* vdev = g_get_video_device();
                             if (vdev) {
+                                last_reset_req = now_rs;
                                 g_vr_resize_triggered.store(true);
-                                Log::Line("[vr] Triggering PlayAll DeviceReset to switch %ux%u -> %dx%d",
-                                          bbd.Width, bbd.Height, target_w, target_h);
+                                Log::Line("[vr] Triggering PlayAll DeviceReset (%s): backbuffer %ux%u, VR target %dx%d",
+                                          want_vr_res ? "enter VR" : "back to cinema", bbd.Width, bbd.Height, target_w, target_h);
                                 g_set_device_reset_needed(vdev, nullptr);
                             }
                         }
                     }
+                }
+                if (g_foveated.IsActive() && g_xr.Context()) {
+                    g_foveated.EndScenePass(g_xr.Context());  // never blit with VRS bound
                 }
                 const bool submit_dual = (!use_cinema && g_cfg.stereo_mode == 1 && g_dual_left_captured);
                 if (trace_p < 5) {
@@ -1798,6 +1941,13 @@ void InitializeVrMod() {
 
     HANDLE thread = CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
     if (thread) CloseHandle(thread);
+}
+
+// Process exit: stop submitting without touching D3D/XR objects (called from the crash handler
+// on normal termination and from DLL_PROCESS_DETACH).
+void NotifyProcessExiting() {
+    g_xr_submit_stopped.store(true);
+    g_active_swapchain = nullptr;
 }
 
 }  // namespace tt3_vr

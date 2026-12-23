@@ -80,6 +80,11 @@ public:
     bool IsSessionFocused() const { return session_state_ == XR_SESSION_STATE_FOCUSED; }
 
     void PollEvents();
+    // Stops all further frame submission / XR calls (game exiting, swapchain or device gone).
+    void StopForShutdown(const char* why);
+    bool IsStopped() const { return stopped_; }
+    // Releases retired (deferred-destroy) D3D resources whose grace period has passed.
+    void PumpRetiredResources(bool force = false);
     bool ConsumeFocusJustEntered();
 
     // Copies/blits backbuffer into eye_index (0=Left, 1=Right) OpenXR swapchain,
@@ -148,6 +153,9 @@ private:
     bool EnsureLeftEyeCopy(ID3D11Texture2D* backbuffer);
     bool EnsurePerfQueries();
     void ReleasePerfQueries();
+    bool EnsureCinemaSwapchain();
+    bool BlitCinemaLetterbox(ID3D11Texture2D* backbuffer, ID3D11RenderTargetView* dst_rtv);
+    void RetireResource(IUnknown* r);
     bool BlitSrvToRtv(ID3D11ShaderResourceView* src_srv, uint32_t src_w, uint32_t src_h,
                       ID3D11RenderTargetView* dst_rtv, uint32_t dst_w, uint32_t dst_h,
                       bool fxaa_enabled, float sharpen_strength,
@@ -252,6 +260,23 @@ private:
     std::vector<ID3D11RenderTargetView*> hud_rtvs_;
     uint32_t hud_w_ = 0;
     uint32_t hud_h_ = 0;
+
+    // Dedicated 16:9 cinema quad swapchain (menus, logos, intros, replays)
+    static constexpr uint32_t kCinemaWidth = 1920;
+    static constexpr uint32_t kCinemaHeight = 1080;
+    XrSwapchain cinema_sc_ = XR_NULL_HANDLE;
+    std::vector<XrSwapchainImageD3D11KHR> cinema_images_;
+    std::vector<ID3D11RenderTargetView*> cinema_rtvs_;
+    bool cinema_failed_ = false;
+
+    bool stopped_ = false;
+    uint64_t frame_serial_ = 0;
+    struct RetiredResource {
+        IUnknown* ptr = nullptr;
+        uint64_t frame = 0;
+        ULONGLONG tick = 0;
+    };
+    std::vector<RetiredResource> retired_;
 
     // 3D Gloved Hands Renderer (Feature 3, lazily initialized when enabled)
     bool EnsureHandsRenderer();
