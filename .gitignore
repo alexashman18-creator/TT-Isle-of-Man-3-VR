@@ -4,3 +4,9 @@ dist/
 out/
 *.log
 build-mingw/
+artifacts/build-asi/
+artifacts/launcher/
+artifacts/redist/
+artifacts/redist-work/
+artifacts/release/
+*.o

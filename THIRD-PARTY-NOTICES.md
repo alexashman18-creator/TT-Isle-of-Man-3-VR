@@ -17,3 +17,7 @@ This project incorporates or builds upon the following open-source projects:
 - **Ultimate ASI Loader** by ThirteenAG (MIT License)
   https://github.com/ThirteenAG/Ultimate-ASI-Loader
   Used as `version.dll` to load `.asi` plugins into `TT3.exe`.
+Third-party licence texts for the bundled binaries are in the licenses/ folder of the release packages:
+- licenses/Ultimate-ASI-Loader-LICENSE.txt (MIT)
+- licenses/OpenXR-SDK-LICENSE-Apache-2.0.txt (Apache-2.0)
+- licenses/MinHook-LICENSE.txt (BSD 2-Clause)

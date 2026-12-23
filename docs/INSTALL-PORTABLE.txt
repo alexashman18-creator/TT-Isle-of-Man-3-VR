@@ -1,0 +1,32 @@
+TT3 VR @VERSION@ - portable package
+=================================
+
+Native OpenXR VR mod for TT Isle of Man: Ride on the Edge 3 (Steam).
+
+EASIEST: LAUNCHER
+  1. Extract this folder anywhere (not inside the game folder is fine).
+  2. Run TT3VR-Launcher.exe. It finds your TT3 install through Steam.
+  3. Click "Install / Update mod". Pick a graphics preset if you like.
+  4. Click "Launch TT3 via Steam". Start Virtual Desktop streaming (or SteamVR /
+     Quest Link) BEFORE launching, and launch from inside the headset.
+  To remove the mod, click "Uninstall mod". A version.dll that was already in
+  the game folder is backed up as version.dll.tt3vr-bak and restored.
+
+MANUAL INSTALL
+  Copy everything in the "payload" folder into the folder that contains TT3.exe
+  (usually ...\steamapps\common\TT3):
+      version.dll         Ultimate ASI Loader (loads TT3VR.asi)
+      TT3VR.asi           the VR mod
+      openxr_loader.dll   Khronos OpenXR loader
+      TT3VR.ini           default settings (keep yours if you already have one)
+  If the folder already has a version.dll, back it up first.
+  Manual uninstall: delete TT3VR.asi and openxr_loader.dll, and version.dll
+  unless you had your own.
+
+REQUIREMENTS
+  - Windows 10/11 64-bit, TT3 on Steam (app 1924170)
+  - A PC VR headset using an OpenXR runtime: Meta Quest via Virtual Desktop
+    (VDXR), Quest Link, Steam Link, or SteamVR.
+
+See README.md for controls, recommended settings and troubleshooting.
+The mod does not include any game files.

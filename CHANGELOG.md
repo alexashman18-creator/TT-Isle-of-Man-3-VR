@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to TT3 VR are listed here.
+
+## [0.4.0] - 2026-12-23
+
+First packaged beta release.
+
+### Added
+- Same-frame stereo (`StereoMode=dual`): both eyes are drawn every frame, which removes alternating-eye ghosting. `afr` remains as a fallback.
+- Native per-eye render resolution with `RenderScale`, plus single-pass FXAA and AMD CAS sharpening in the VR output.
+- Quest 3 Touch controller support through a virtual XInput pad, with rumble sent to the controllers.
+- Automatic switching between the flat cinema screen (menus, main menu level, pause, map) and stereo VR (riding in helmet view).
+- In-game VR settings and calibration menu (F8 or L3+R3).
+- Stereo depth (`IPDScale`), FOV multiplier and seat offsets.
+- Optional lean-to-turn and virtual handlebar steering with twist throttle.
+- OpenXR init retries and recovery when the headset isn't ready at launch.
+- GPU/CPU performance telemetry in `TT3VR.log`.
+- TT3 VR Launcher: finds the game through Steam, installs, updates and removes the mod with a `version.dll` backup, graphics presets (Performance / Balanced / Ultra Sharp), common settings, and launch through Steam.
+- NSIS installer (`TT3VR-Setup.exe`) and portable zip.
+- GitHub Actions build and release workflow.
+- Foveated rendering with NVIDIA Variable Rate Shading (NVAPI): `[Foveated] Foveated=off|low|medium|high` (default medium) and `FoveatedInnerRadius`. Peripheral tiles are shaded at a lower rate to save GPU time while the centre stays sharp. Falls back safely if NVAPI VRS isn't available.
+- HUD on the dash: the 2D HUD is captured offscreen and shown as its own quad. `[HUD] HudMode=dash|floating|game` (default dash), plus `HudDistance`, `HudSize` and `HudHeight`. Falls back to the in-eye game HUD if capture fails.
+- Visible 3D hands: `[Hands] HandsVisible` (default 1) and `HandsSnapToBars` (default 1, hands snap to the handlebar grips).
+- Comfort options: `[Comfort] HorizonLock` (0-1, keeps the horizon level when leaning), `VignetteStrength` (speed vignette) and `CameraShakeScale` (default 0.85).
+- Richer telemetry-driven rumble: `[Haptics] EngineStrength`, `KerbStrength`, `SlipStrength` and `LandingStrength`.
+- Scrollable in-game VR menu with entries for all of the above.
+- Launcher presets now also set foveated rendering: Performance `Foveated=high`, Balanced `Foveated=medium`, Ultra Sharp `Foveated=low`.
+
+### Fixed
+- sRGB double-gamma washout.
+- F9 could turn off the stereo projection and cause a double image. It's now debug-only.
+- Auto-switch detection of riding and of menu levels.
+- Dual stereo could fail to engage because the active swapchain was not recorded and the render-loop check compared the wrong view pointer. Both fixed.
+
+## Earlier development builds
+- 0.1.x: head-tracking and per-eye camera offset feasibility tests.
+- 0.2.x: native OpenXR + DX11 alternate-frame VR.
+- 0.3.x: hotkeys, cinema quad for 2D screens, focus handling, native VR resolution and sharpening.
