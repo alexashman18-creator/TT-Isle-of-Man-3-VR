@@ -2095,6 +2095,7 @@ struct NativeIkArmState {
     bool twist_has_neutral = false;
     Quat twist_neutral_q{0.0f, 0.0f, 0.0f, 1.0f};
     float right_twist_rad = 0.0f;
+    bool right_twist_visible = false;  // true only while twist is outside the 4 deg deadzone
     ULONGLONG last_twist_log_tick = 0;
     Vec3 right_bar_world_pos{};
     Vec3 right_bar_axis_world{1.0f, 0.0f, 0.0f};
@@ -2586,9 +2587,13 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
             const float target_rad = vis_deg * 0.0174532925f;
             const float tw_alpha = 1.0f - std::exp(-dt / 0.045f);
             g_ik_arms.right_twist_rad += (target_rad - g_ik_arms.right_twist_rad) * tw_alpha;
-            if (vis_deg <= 0.0f && g_ik_arms.right_twist_rad < 0.004f) {
+            // Inside the deadzone the right hand must be exactly the game's pose, like the left.
+            // Drop the filtered roll straight away instead of letting its tail decay through the
+            // apply threshold, which made the hand jump between the twisted and native pose.
+            if (vis_deg <= 0.0f) {
                 g_ik_arms.right_twist_rad = 0.0f;
             }
+            g_ik_arms.right_twist_visible = (vis_deg > 0.0f);
 
             // Compute exact world position of the right grip (invert rigid r_inv: p_world = R_inv^T * (p_local - t_inv)).
             const float bx = bar_pos.x - r_inv[3];
@@ -2604,6 +2609,7 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         } else {
             g_ik_arms.twist_has_neutral = false;
             g_ik_arms.right_twist_rad = 0.0f;
+            g_ik_arms.right_twist_visible = false;
             g_ik_arms.right_bar_world_valid = false;
             g_input.SetTrackedTwistThrottle(0.0f);
         }
@@ -2617,7 +2623,7 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         g_ik_arms.hand_world_valid[hand] = false;
         if (hand == 1) g_ik_arms.right_twist_active = false;
         if (hand == 1 && g_cfg.handlebar_twist_throttle && g_ik_arms.held[1]
-            && g_ik_arms.right_twist_rad > 0.008f) {
+            && g_ik_arms.right_twist_visible && g_ik_arms.right_twist_rad > 0.008f) {
             // Deterministic handlebar grip axis in rider space (+X_cam = bike right, no feedback from finger IK).
             const Vec3 ax{c2r[0], c2r[4], c2r[8]};
             const float ax_len = std::sqrt(ax.x * ax.x + ax.y * ax.y + ax.z * ax.z);
