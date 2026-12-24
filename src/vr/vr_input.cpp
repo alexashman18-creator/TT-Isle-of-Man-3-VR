@@ -463,7 +463,7 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     } else {
         if (g_l3_down_since != 0 && !ctrl.left_stick_click && !ctrl.right_stick_click && !g_wait_sticks_released && !g_l3_long_fired) {
             const ULONGLONG held_ms = now_in - g_l3_down_since;
-            if (held_ms >= 80 && held_ms < 580) {
+            if (held_ms >= 30 && held_ms < 580) {
                 // Short click L3 -> pulse Change Camera (g_btn_map.l3 = RB) for 90 ms
                 g_l3_pulse_until = now_in + 90;
             }
@@ -484,7 +484,7 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     float rt = ApplyDeadzone(ctrl.right_trigger, g_in_cfg.trigger_deadzone);
 
     // ---- Detachable arms: grabbable handlebars ----
-    const bool grab_enabled = g_in_cfg.grab_bars && riding && !suppress_game_input && ctrl.active;
+    const bool grab_enabled = (g_in_cfg.arm_mode == 0) && g_in_cfg.grab_bars && riding && !suppress_game_input && ctrl.active;
     g_grab.enabled = grab_enabled;
     float grab_twist_thr = 0.0f;
     float twist_brake_target = 0.0f;

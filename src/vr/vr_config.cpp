@@ -53,6 +53,7 @@ constexpr const char* kDefaultVrIni =
     "TrackingToggleKeyVK=0x7A\r\n"
     "ProjectionToggleKeyVK=0x78\r\n"
     "LogIntervalMs=2000\r\n"
+    "VerboseLog=0\r\n"
     "\r\n"
     "[Controller]\r\n"
     "Enabled=1\r\n"
@@ -261,6 +262,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.projection_toggle_key_vk = ReadIntHexOrDec(L"VR", L"ProjectionToggleKeyVK", 0x78, p);
     const int log_ms = ReadIntHexOrDec(L"VR", L"LogIntervalMs", 2000, p);
     c.log_interval_ms = static_cast<unsigned int>(std::clamp(log_ms, 250, 60000));
+    c.verbose_log = ReadIntHexOrDec(L"VR", L"VerboseLog", 0, p) != 0;
 
     c.controller_enabled = ReadIntHexOrDec(L"Controller", L"Enabled", 1, p) != 0;
     c.controller_slot = std::clamp(ReadIntHexOrDec(L"Controller", L"Slot", 0, p), 0, 3);

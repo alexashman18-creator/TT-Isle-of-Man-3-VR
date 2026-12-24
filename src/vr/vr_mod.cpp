@@ -735,7 +735,7 @@ void LogDetectDiagnostics(bool gameplay, const char* reason, bool changed) {
     prev_hfsm[sizeof(prev_hfsm) - 1] = '\0';
 
     const ULONGLONG now = GetTickCount64();
-    if (!changed && !signal_edge && now - last_tick < 2000) return;
+    if (!changed && !signal_edge && (!g_cfg.verbose_log || now - last_tick < 2000)) return;
     last_tick = now;
     Log::Line("[detect] %s riding=%d reason=%s | gui=%p curMenu=%p guiPaused=%d | paEng=%p appPaused=%d loading=%p loadingActive=%d"
               " | players=%d ktuCam=%p playerGfxCam=%p mainViewCam=%p mainViewRecent=%d | auto=%d override=%d vrCam=%d"
@@ -1285,7 +1285,7 @@ void __fastcall HudRendererRenderDetour(void* self, void* rt, void* list, void* 
 }
 
 void LogBikeCamJitter(const float cam[12]) {
-    if (!g_has_bike_world || !g_vr_camera_enabled.load()) return;
+    if (!g_cfg.verbose_log || !g_has_bike_world || !g_vr_camera_enabled.load()) return;
     // Compute camera offset in bike-local coordinates so bike travel cancels out and only
     // bike-vs-camera relative jitter (in mm) is measured.
     const float dx = cam[3]  - g_last_bike_world[3];
@@ -2639,7 +2639,7 @@ DWORD WINAPI InitThread(LPVOID) {
     g_exe_dir = GetExeDir();
     Log::Open(g_exe_dir + L"\\TT3VR.log");
     InstallCrashDiagnostics(g_exe_dir);
-    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.4: Dual-Stereo, NVAPI VRS, Dash HUD, 3D Hands, Comfort, Telemetry Haptics) ===");
+    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.4.0: Dual-Stereo, 72 Hz Sweet Spot, Free/Static Arms, Animated Hands, Telemetry Haptics) ===");
 
     g_cfg = LoadOrCreateVrConfig(g_exe_dir + L"\\TT3VR.ini");
     // When AutoSwitchVrMode=1, start in 2D Cinema Quad (VR camera OFF) until riding gameplay loads!

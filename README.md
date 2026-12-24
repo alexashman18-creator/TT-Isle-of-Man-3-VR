@@ -16,12 +16,9 @@ TT3 VR (`TT3VR.asi`) is an open-source, native DirectX 11 + OpenXR VR mod for **
 - **Automatic 2D/VR switching**: menus, the main menu level, pause and the in-game map show on a flat cinema screen. When you start riding in helmet view, it switches to stereo VR and recenters. No hotkeys are needed.
 - **Quest 3 Touch controllers**: mapped to a virtual XInput pad, with rumble sent to the controllers.
 - **Immersive steering (optional)**: lean-to-turn and virtual handlebars (the roll angle between your hands), with adjustable range, expo curve and smoothing, plus optional twist throttle.
-- **In-game VR menu** (F8 or L3+R3): stereo mode, auto switch, stereo depth, FOV multiplier, seat position, world scale, rumble, steering options, FXAA, sharpening, render scale, and recenter/calibrate.
-- **Adjustable comfort**: stereo depth (`IPDScale`), FOV/zoom (`FovMultiplier`) and seat offsets to set how close you sit to the windscreen.
-- **Foveated rendering**: NVIDIA Variable Rate Shading (`[Foveated] Foveated=off|low|medium|high`), which shades the edges of the view at a lower rate to save GPU time.
-- **HUD on the dash**: the HUD is shown as its own quad on the dash or floating in front of you (`[HUD] HudMode=dash|floating|game`).
-- **Visible hands**: 3D hands on the handlebars (`[Hands] HandsVisible`, `HandsSnapToBars`).
-- **Comfort options**: horizon lock, speed vignette and camera shake scale (`[Comfort]`).
+- **In-game VR menu** (F8 or L3+R3): clean 2-page menu (main + Advanced) with descriptions beside every option — quality preset, render scale, sharpening, game AA, arms mode (Static / Free movement), animated arm calibration, bike smoothing, seat/FOV/depth, rumble, and steering.
+- **Animated VR hands & IK arms** (Free movement mode): procedural fingers driven by Touch grip, trigger, and thumb/index capacitive touch, with two-bone IK arms and a guided arm-length calibration step.
+- **Comfort options**: bike smoothing (`BikeSmoothing=1`), stereo depth (`IPDScale`), FOV/zoom (`FovMultiplier`), seat offsets, horizon lock, speed vignette, and camera shake scale (`[Comfort]`).
 - **Richer rumble**: engine, kerb, slip and landing effects driven by game telemetry (`[Haptics]`).
 - **Launcher**: finds TT3 through Steam, installs, updates or removes the mod (backing up an existing `version.dll`), offers Performance / Balanced / Ultra Sharp presets, edits common settings, and launches the game through Steam.
 - Works alongside ReShade (`dxgi.dll`).
@@ -81,15 +78,16 @@ Use **Uninstall mod** in the launcher, or uninstall "TT3 VR (launcher)" from Win
 | Right grip | RB |
 | A / B / X / Y | A / B / X / Y (A = select, B = back) |
 | Left menu button | Pause (Start) |
-| Left stick click | Back / view |
-| **L3 + R3 (both stick clicks)** | Open / close the VR settings menu |
+| Left stick short-click (L3) | Cycle camera view (RB) |
+| Left stick hold (L3, 0.6 s) | Open in-game Map (BACK) |
+| **L3 + R3 (both stick clicks)** | Open / close the VR settings menu (L-stick scrolls, R-stick / A changes values, B closes) |
 | Right stick | Right stick |
 
 Buttons can be remapped in `TT3VR.ini` `[Controller]` (`MapA`, `MapLeftGrip`, ...; values `A, B, X, Y, LB, RB, START, BACK, L3, R3, DPAD_*`, `NONE`). Rumble strength is `HapticsIntensity` (0 = off).
 
 ### Detachable arms and grabbable handlebars
 
-Turn on **GRAB BARS WITH GRIP** in the VR menu (or `GrabBars=1` under `[Arms]` in `TT3VR.ini`).
+Switch **Arms** from **Static** (default) to **Free movement** in the VR menu (`ArmMode=free` under `[Arms]` in `TT3VR.ini`), then optionally run **Calibrate arms** (stretch both arms straight forward and hold both triggers for 0.5 s) and enable **Grab bars** (`GrabBars=1`).
 
 - The gloved hands and leather arms follow your Touch controllers freely. Look down and move your arms around.
 - Move a hand to its handlebar grip. A short soft pulse tells you it is close enough to grab (`GrabReadyHaptic`, `GrabReadyStrength`).
@@ -105,9 +103,9 @@ Turn on **GRAB BARS WITH GRIP** in the VR menu (or `GrabBars=1` under `[Arms]` i
 | `[Arms]` key | Default | Meaning |
 | --- | --- | --- |
 | `ArmsVisible` | 1 | Draw arms |
-| `ArmMode` | free | free / snap |
-| `GrabBars` | 0 | Enable grabbing |
-| `GrabGripMode` | toggle | toggle / hold |
+| `ArmMode` | static | static (default) / free |
+| `GrabBars` | 0 | Enable grabbing (Free mode) |
+| `GrabGripMode` | hold | hold / toggle |
 | `GrabRadius` | 0.15 | Grab distance in metres |
 | `GrabSteerSensitivity` | 1.00 | Hand steering strength |
 | `GrabSteerRangeDeg` | 30.0 | Bar turn for full lock |
@@ -138,7 +136,7 @@ Hotkeys can be changed in `TT3VR.ini` (`MenuToggleKeyVK`, `RecenterKeyVK`, `Trac
 **In game (Options > Graphics):**
 - Window mode: **Borderless Windowed** (required for the native VR resolution)
 - VSync: **Off**. Set the FPS / refresh option to your headset refresh rate or higher
-- Anti-aliasing: the game's FXAA is fine. Keep the mod's own **FXAA off** (`FXAA=0`) if the game's FXAA is on, to avoid double blur
+- Anti-aliasing: the mod automatically keeps the game's built-in **FXAA** active (`GameAntiAliasing=FXAA`, mod post-FXAA `FXAA=0`) so foliage stays crisp without double blur
 - **Motion blur off**, **depth of field off**, **TAA off**. Temporal effects smear in stereo
 - Camera: helmet / first-person view for riding in VR
 - If performance is short: turn off Mirrors Reflection and SSR first, then lower Shadow Quality and SSAO
@@ -148,16 +146,17 @@ Hotkeys can be changed in `TT3VR.ini` (`MenuToggleKeyVK`, `RecenterKeyVK`, `Trac
 | Preset | RenderScale | Sharpen | FXAA | StereoMode | Foveated |
 | --- | --- | --- | --- | --- | --- |
 | Performance | 0.85 | 0.40 | 0 | dual | off |
-| Balanced (default) | 1.00 | 0.45 | 1 | dual | off |
+| Balanced (default) | 1.00 | 0.45 | 0 (game FXAA) | dual | off |
 | Ultra Sharp | 1.25 | 0.55 | 0 | dual | off |
 
 Other useful keys:
-- `IPDScale`: stereo depth (1.0 = natural, default 1.25 = deeper 3D)
-- `FovMultiplier`: 0.65 to 1.35. Above 1.0 gives a wider view and makes the windscreen feel further away
-- `SeatOffsetForward` / `SeatOffsetUp` / `SeatOffsetRight`: metres. Default forward is -0.08 (8 cm back from the windscreen)
+- `IPDScale`: stereo depth (1.0 = natural, default `2.00`)
+- `FovMultiplier`: 0.65 to 1.35 (default `0.98`). Above 1.0 gives a wider view and makes the windscreen feel further away
+- `SeatOffsetForward` / `SeatOffsetUp` / `SeatOffsetRight`: metres (default forward `-0.06`, 6 cm back from the windscreen)
+- `TargetRefreshHz`: default `72` (matches 72 Hz in Virtual Desktop for locked 72 FPS at `RenderScale=1.00`)
 - `[Steering] HandlebarMode`, `LeanToTurn`: off by default. Turn them on in the VR menu, hold a neutral riding pose and choose **Recenter & Calibrate**
 
-**Virtual Desktop streaming quality** affects sharpness a lot. In the Virtual Desktop Streamer, use the highest quality your Wi-Fi can handle, the AV1 (10-bit) codec if available, a high bitrate, and enable sharpening.
+**Virtual Desktop settings** affect sharpness and smoothness a lot. Set Virtual Desktop to **72 Hz** (matching `TargetRefreshHz=72`) with VDXR as the OpenXR runtime, the highest quality your Wi-Fi can handle, AV1 (10-bit) or HEVC 10-bit if available, a high bitrate, and sharpening enabled.
 
 ## Troubleshooting
 
@@ -171,7 +170,7 @@ If the game starts before the headset is ready, the runtime reports "headset not
 - If inputs or views look doubled because Virtual Desktop also passes the controllers to the game as a gamepad, turn on **Override Real Gamepad** in the VR menu (`[Controller] OverrideRealPad=1`).
 
 **Menus or the map appear in stereo.**
-Auto-switching should drop to the flat screen for menus, pause and the map. Press F11 to force the flat screen. If it keeps happening, send `TT3VR.log`, which records what the detection sees (`[detect]` lines).
+Auto-switching should drop to the flat screen for menus, pause and the map. Press F11 to force the flat screen. If it keeps happening, set `VerboseLog=1` under `[VR]` in `TT3VR.ini` and send `TT3VR.log`.
 
 **Can't control the game / image is huge and close.**
 The game window may not have focus. The mod refocuses it when the VR session gets focus. Click the game window on the desktop, or press F10.

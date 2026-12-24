@@ -262,11 +262,11 @@ static void EnsureIni() {
 
 static void LoadSettingsToUi() {
     if (!IsGameDir(g_gameDir)) return;
-    SetDlgItemTextW(g_main, IDC_IPD, FmtF(IniGetF(L"VR", L"IPDScale", 1.25)).c_str());
-    SetDlgItemTextW(g_main, IDC_FOV, FmtF(IniGetF(L"VR", L"FovMultiplier", 1.0)).c_str());
-    SetDlgItemTextW(g_main, IDC_SEAT, FmtF(IniGetF(L"VR", L"SeatOffsetForward", -0.08)).c_str());
+    SetDlgItemTextW(g_main, IDC_IPD, FmtF(IniGetF(L"VR", L"IPDScale", 2.00)).c_str());
+    SetDlgItemTextW(g_main, IDC_FOV, FmtF(IniGetF(L"VR", L"FovMultiplier", 0.98)).c_str());
+    SetDlgItemTextW(g_main, IDC_SEAT, FmtF(IniGetF(L"VR", L"SeatOffsetForward", -0.06)).c_str());
     SetDlgItemTextW(g_main, IDC_SCALE, FmtF(IniGetF(L"VR", L"RenderScale", 1.0)).c_str());
-    SetDlgItemTextW(g_main, IDC_SHARP, FmtF(IniGetF(L"VR", L"Sharpen", 0.60)).c_str());
+    SetDlgItemTextW(g_main, IDC_SHARP, FmtF(IniGetF(L"VR", L"Sharpen", 0.45)).c_str());
     SendDlgItemMessageW(g_main, IDC_HANDLEBAR, BM_SETCHECK, IniGetI(L"Steering", L"HandlebarMode", 0) ? BST_CHECKED : BST_UNCHECKED, 0);
     SendDlgItemMessageW(g_main, IDC_LEAN, BM_SETCHECK, IniGetI(L"Steering", L"LeanToTurn", 0) ? BST_CHECKED : BST_UNCHECKED, 0);
     SendDlgItemMessageW(g_main, IDC_OVERRIDE, BM_SETCHECK, IniGetI(L"Controller", L"OverrideRealPad", 0) ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -284,11 +284,11 @@ static void SaveSettingsFromUi() {
     if (!IsGameDir(g_gameDir)) return;
     if (GameRunning()) { MessageBoxW(g_main, L"Close TT3 before changing settings (the mod writes TT3VR.ini when it exits).", L"TT3VR", MB_ICONWARNING); return; }
     EnsureIni();
-    IniSet(L"VR", L"IPDScale", FmtF(UiF(IDC_IPD, 1.25, 0.2, 3.0)));
-    IniSet(L"VR", L"FovMultiplier", FmtF(UiF(IDC_FOV, 1.0, 0.65, 1.35)));
-    IniSet(L"VR", L"SeatOffsetForward", FmtF(UiF(IDC_SEAT, -0.08, -0.60, 0.60)));
+    IniSet(L"VR", L"IPDScale", FmtF(UiF(IDC_IPD, 2.00, 0.2, 3.0)));
+    IniSet(L"VR", L"FovMultiplier", FmtF(UiF(IDC_FOV, 0.98, 0.65, 1.35)));
+    IniSet(L"VR", L"SeatOffsetForward", FmtF(UiF(IDC_SEAT, -0.06, -0.60, 0.60)));
     IniSet(L"VR", L"RenderScale", FmtF(UiF(IDC_SCALE, 1.0, 0.5, 1.5)));
-    IniSet(L"VR", L"Sharpen", FmtF(UiF(IDC_SHARP, 0.60, 0.0, 1.0)));
+    IniSet(L"VR", L"Sharpen", FmtF(UiF(IDC_SHARP, 0.45, 0.0, 1.0)));
     IniSet(L"Steering", L"HandlebarMode", Checked(IDC_HANDLEBAR) ? L"1" : L"0");
     IniSet(L"Steering", L"LeanToTurn", Checked(IDC_LEAN) ? L"1" : L"0");
     IniSet(L"Controller", L"OverrideRealPad", Checked(IDC_OVERRIDE) ? L"1" : L"0");
@@ -306,7 +306,10 @@ static void ApplyPreset(const Preset& p) {
     IniSet(L"VR", L"Sharpen", p.sharpen);
     IniSet(L"VR", L"StereoMode", p.stereo);
     IniSet(L"VR", L"ForceVrResolution", L"1");
+    IniSet(L"VR", L"GameAntiAliasing", L"FXAA");
+    IniSet(L"VR", L"TargetRefreshHz", L"72");
     IniSet(L"Foveated", L"Foveated", p.foveated);
+    IniSet(L"Foveated", L"AutoQuality", L"0");
     Log(std::wstring(L"Preset applied: ") + p.name + L" (RenderScale=" + p.scale + L", FXAA=" + p.fxaa + L", Sharpen=" + p.sharpen + L", StereoMode=" + p.stereo + L", Foveated=" + p.foveated + L")");
     LoadSettingsToUi();
 }
@@ -473,7 +476,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case IDC_LAUNCH: DoLaunch(); break;
         case IDC_OPENFOLDER: if (!g_gameDir.empty()) ShellExecuteW(h, L"open", g_gameDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
         case IDC_PRESET_PERF:  ApplyPreset({ L"Performance", L"0.85", L"0", L"0.40", L"dual", L"off" }); break;
-        case IDC_PRESET_BAL:   ApplyPreset({ L"Balanced", L"1.00", L"1", L"0.45", L"dual", L"off" }); break;
+        case IDC_PRESET_BAL:   ApplyPreset({ L"Balanced", L"1.00", L"0", L"0.45", L"dual", L"off" }); break;
         case IDC_PRESET_ULTRA: ApplyPreset({ L"Ultra Sharp", L"1.25", L"0", L"0.55", L"dual", L"off" }); break;
         case IDC_LOAD: LoadSettingsToUi(); Log(L"Settings reloaded from TT3VR.ini"); break;
         case IDC_SAVE: SaveSettingsFromUi(); break;
@@ -552,9 +555,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmd, int show) {
         }
         if (rc == 0 && cl.find(L"--preset=") != std::wstring::npos) {
             EnsureIni();
-            if (cl.find(L"--preset=performance") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"0.85"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.40"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"Foveated", L"Foveated", L"off"); }
-            else if (cl.find(L"--preset=balanced") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.00"); IniSet(L"VR", L"FXAA", L"1"); IniSet(L"VR", L"Sharpen", L"0.45"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"Foveated", L"Foveated", L"off"); }
-            else if (cl.find(L"--preset=ultra") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.25"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.55"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"Foveated", L"Foveated", L"off"); }
+            if (cl.find(L"--preset=performance") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"0.85"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.40"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
+            else if (cl.find(L"--preset=balanced") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.00"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.45"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
+            else if (cl.find(L"--preset=ultra") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.25"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.55"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
             IniSet(L"VR", L"ForceVrResolution", L"1");
         }
         if (cl.find(L"--detect") != std::wstring::npos) {

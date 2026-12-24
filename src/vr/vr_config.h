@@ -44,6 +44,7 @@ struct VrConfig {
     int projection_toggle_key_vk = 0x78; // VK_F9
     int menu_toggle_key_vk = 0x77;       // VK_F8
     unsigned int log_interval_ms = 2000;
+    bool verbose_log = false;            // Opt-in periodic [detect] tick & [sync] jitter logging
 
     // [Controller] Quest 3 OpenXR -> XInput emulation + Haptics
     bool controller_enabled = true;
