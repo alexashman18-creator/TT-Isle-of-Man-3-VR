@@ -70,15 +70,18 @@ struct VrConfig {
 
     // [Steering] Optional immersive steering modes (default OFF)
     bool lean_to_turn_enabled = false;
-    float lean_deadzone_deg = 4.0f;
-    float lean_sensitivity = 1.0f;       // 1.0 -> ~25 deg roll = full steer
-    float lean_lateral_weight = 0.50f;   // Lateral head shift contribution (0.0 = roll only)
+    float lean_deadzone_deg = 1.5f;
+    float lean_sensitivity = 1.0f;       // Multiplier on lean output (1.0 = LeanRangeDeg gives full steer)
+    float lean_range_deg = 18.0f;        // Head roll (deg from calibrated neutral) for full lean steer
+    float lean_curve = 1.15f;            // 1.0 = linear, >1.0 = gentle expo
+    float lean_lateral_weight = 0.20f;   // Lateral head shift contribution (0.0 = roll only)
+    float lean_smoothing = 0.03f;        // Time constant (s) of the lean output filter; 0 = raw
 
     bool handlebar_mode_enabled = false;
-    float handlebar_deadzone_deg = 0.8f; // Smaller deadzone for precise center feel
-    float handlebar_range_deg = 25.0f;   // Degrees of handlebar roll for full lock
-    float handlebar_curve = 1.35f;       // 1.0 = linear, >1.0 = expo (finer center control)
-    float handlebar_smoothing = 0.08f;   // 0.0 = raw/zero lag, 0.0..0.5 = light jitter filter
+    float handlebar_deadzone_deg = 0.6f; // Smaller deadzone for precise center feel
+    float handlebar_range_deg = 18.0f;   // Degrees of handlebar roll for full lock
+    float handlebar_curve = 1.15f;       // 1.0 = linear, >1.0 = gentle expo (small turns stay responsive)
+    float handlebar_smoothing = 0.03f;   // Time constant (s) of the handlebar output filter; 0 = raw
     bool handlebar_twist_throttle = false;
     float handlebar_twist_range_deg = 45.0f;
     bool steering_override_stick = false; // 0 = blend with left stick; 1 = override when active

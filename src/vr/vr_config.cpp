@@ -77,14 +77,17 @@ constexpr const char* kDefaultVrIni =
     "\r\n"
     "[Steering]\r\n"
     "LeanToTurn=0\r\n"
-    "LeanDeadzoneDeg=4.0\r\n"
+    "LeanDeadzoneDeg=1.5\r\n"
     "LeanSensitivity=1.00\r\n"
-    "LeanLateralWeight=0.50\r\n"
+    "LeanRangeDeg=18.0\r\n"
+    "LeanCurve=1.15\r\n"
+    "LeanLateralWeight=0.20\r\n"
+    "LeanSmoothing=0.03\r\n"
     "HandlebarMode=0\r\n"
-    "HandlebarDeadzoneDeg=2.00\r\n"
-    "HandlebarRangeDeg=30.00\r\n"
-    "HandlebarCurve=1.35\r\n"
-    "HandlebarSmoothing=0.08\r\n"
+    "HandlebarDeadzoneDeg=0.60\r\n"
+    "HandlebarRangeDeg=18.00\r\n"
+    "HandlebarCurve=1.15\r\n"
+    "HandlebarSmoothing=0.03\r\n"
     "HandlebarTwistThrottle=0\r\n"
     "HandlebarTwistRangeDeg=45.0\r\n"
     "OverrideStick=0\r\n"
@@ -287,17 +290,27 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.map_right_stick_click = ReadStr(L"Controller", L"MapRightStickClick", "R3", p);
 
     c.lean_to_turn_enabled = ReadIntHexOrDec(L"Steering", L"LeanToTurn", 0, p) != 0;
-    c.lean_deadzone_deg = std::clamp(ReadFloat(L"Steering", L"LeanDeadzoneDeg", 4.0f, p), 0.0f, 20.0f);
+    c.lean_deadzone_deg = std::clamp(ReadFloat(L"Steering", L"LeanDeadzoneDeg", 1.5f, p), 0.0f, 20.0f);
+    AppendIfMissing(L"Steering", L"LeanDeadzoneDeg", L"1.5", p);
     c.lean_sensitivity = std::clamp(ReadFloat(L"Steering", L"LeanSensitivity", 1.0f, p), 0.2f, 3.0f);
-    c.lean_lateral_weight = std::clamp(ReadFloat(L"Steering", L"LeanLateralWeight", 0.50f, p), 0.0f, 2.0f);
+    c.lean_range_deg = std::clamp(ReadFloat(L"Steering", L"LeanRangeDeg", 18.0f, p), 5.0f, 45.0f);
+    AppendIfMissing(L"Steering", L"LeanRangeDeg", L"18.0", p);
+    c.lean_curve = std::clamp(ReadFloat(L"Steering", L"LeanCurve", 1.15f, p), 1.0f, 2.5f);
+    AppendIfMissing(L"Steering", L"LeanCurve", L"1.15", p);
+    c.lean_lateral_weight = std::clamp(ReadFloat(L"Steering", L"LeanLateralWeight", 0.20f, p), 0.0f, 2.0f);
+    c.lean_smoothing = std::clamp(ReadFloat(L"Steering", L"LeanSmoothing", 0.03f, p), 0.0f, 0.30f);
+    AppendIfMissing(L"Steering", L"LeanSmoothing", L"0.03", p);
 
     c.handlebar_mode_enabled = ReadIntHexOrDec(L"Steering", L"HandlebarMode", 0, p) != 0;
-    c.handlebar_deadzone_deg = std::clamp(ReadFloat(L"Steering", L"HandlebarDeadzoneDeg", 0.8f, p), 0.0f, 15.0f);
-    c.handlebar_range_deg = std::clamp(ReadFloat(L"Steering", L"HandlebarRangeDeg", 25.0f, p), 10.0f, 75.0f);
-    c.handlebar_curve = std::clamp(ReadFloat(L"Steering", L"HandlebarCurve", 1.35f, p), 1.0f, 2.5f);
-    AppendIfMissing(L"Steering", L"HandlebarCurve", L"1.35", p);
-    c.handlebar_smoothing = std::clamp(ReadFloat(L"Steering", L"HandlebarSmoothing", 0.08f, p), 0.0f, 0.5f);
-    AppendIfMissing(L"Steering", L"HandlebarSmoothing", L"0.08", p);
+    c.handlebar_deadzone_deg = std::clamp(ReadFloat(L"Steering", L"HandlebarDeadzoneDeg", 0.6f, p), 0.0f, 15.0f);
+    AppendIfMissing(L"Steering", L"HandlebarDeadzoneDeg", L"0.60", p);
+    c.handlebar_range_deg = std::clamp(ReadFloat(L"Steering", L"HandlebarRangeDeg", 18.0f, p), 6.0f, 75.0f);
+    AppendIfMissing(L"Steering", L"HandlebarRangeDeg", L"18.00", p);
+    c.handlebar_curve = std::clamp(ReadFloat(L"Steering", L"HandlebarCurve", 1.15f, p), 1.0f, 2.5f);
+    AppendIfMissing(L"Steering", L"HandlebarCurve", L"1.15", p);
+    // HandlebarSmoothing is now a time constant in seconds (was a per-frame blend factor); keep it low-latency.
+    c.handlebar_smoothing = std::clamp(ReadFloat(L"Steering", L"HandlebarSmoothing", 0.03f, p), 0.0f, 0.30f);
+    AppendIfMissing(L"Steering", L"HandlebarSmoothing", L"0.03", p);
     c.handlebar_twist_throttle = ReadIntHexOrDec(L"Steering", L"HandlebarTwistThrottle", 0, p) != 0;
     c.handlebar_twist_range_deg = std::clamp(ReadFloat(L"Steering", L"HandlebarTwistRangeDeg", 45.0f, p), 15.0f, 90.0f);
     c.steering_override_stick = ReadIntHexOrDec(L"Steering", L"OverrideStick", 0, p) != 0;
@@ -455,6 +468,9 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
 
     WriteInt(L"Steering", L"LeanToTurn", c.lean_to_turn_enabled ? 1 : 0, p);
     WriteFloat(L"Steering", L"LeanSensitivity", c.lean_sensitivity, p);
+    WriteFloat(L"Steering", L"LeanRangeDeg", c.lean_range_deg, p);
+    WriteFloat(L"Steering", L"LeanCurve", c.lean_curve, p);
+    WriteFloat(L"Steering", L"LeanSmoothing", c.lean_smoothing, p);
     WriteInt(L"Steering", L"HandlebarMode", c.handlebar_mode_enabled ? 1 : 0, p);
     WriteFloat(L"Steering", L"HandlebarDeadzoneDeg", c.handlebar_deadzone_deg, p);
     WriteFloat(L"Steering", L"HandlebarRangeDeg", c.handlebar_range_deg, p);

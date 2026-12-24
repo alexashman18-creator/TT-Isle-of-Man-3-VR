@@ -161,7 +161,7 @@ constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (1.00) | 90Hz Balanced (0.90) | 90Hz Perf (0.85)", false},
     {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Locks camera 1:1 to bike frame (Off = original camera)", false},
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
-    {ITEM_MAIN_ARMS,        "ARMS",                 "In-Game: animated on bars | In-Game Tracked: real game arms follow Touch controllers", false},
+    {ITEM_MAIN_ARMS,        "ARMS",                 "Tracked also turns on Lean/Handlebar steering; back to on-bars turns both off", false},
     {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Measure arm length & shoulder width for In-Game Tracked arms", false},
     {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall cockpit and world scale (first-person)", false},
     {ITEM_MAIN_ADVANCED,    "ADVANCED SETTINGS >",  "Display, AA, view/seat, comfort, controls, haptics", false},
@@ -193,8 +193,8 @@ constexpr MenuEntry kAdvEntries[] = {
     {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",          "Squeeze grip near the 3D handlebars to snap hands onto them (In-Game Tracked)", false},
     {ITEM_GRAB_GRIP_MODE,       "GRAB GRIP MODE",           "Hold grip or toggle grip on/off to stay on the handlebars", false},
     {ITEM_GRAB_RADIUS,          "GRAB RADIUS (M)",          "Distance from handlebar grip within which grip snaps onto bars", false},
-    {ITEM_LEAN_TURN,            "LEAN-TO-TURN",             "Steer slightly by leaning your head into corners", false},
-    {ITEM_HANDLEBAR,            "VIRTUAL BAR STEER",        "Steer by tilting Touch controllers without grabbing", false},
+    {ITEM_LEAN_TURN,            "LEAN-TO-TURN",             "Steer by leaning your head into corners (auto-set when switching ARMS)", false},
+    {ITEM_HANDLEBAR,            "VIRTUAL BAR STEER",        "Steer by turning the Touch controllers like bars (auto-set when switching ARMS)", false},
     {ITEM_OVERRIDE_PAD,         "REPLACE REAL GAMEPAD",     "Hide physical Xbox pad while Touch controllers are active", false},
     {ITEM_ADV_HDR_HAPTICS,      "-- HAPTICS --",            "", true},
     {ITEM_HAPTICS,              "OVERALL HAPTICS",          "Master strength for Quest 3 controller rumble", false},
@@ -565,9 +565,14 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 cfg.arms_visible = false;
                 cfg.hands_visible = false;
                 cfg.grab_bars = (cfg.arm_mode == 2);
-                Log::Line("[menu] Arms -> %s (grab=%d)",
+                // One-time link at the moment of switching only: tracked -> lean + handlebar steering on,
+                // in-game on bars -> both off. Later manual toggles of either setting are respected and saved.
+                cfg.lean_to_turn_enabled = (cfg.arm_mode == 2);
+                cfg.handlebar_mode_enabled = (cfg.arm_mode == 2);
+                Log::Line("[menu] Arms -> %s (grab=%d; linked LeanToTurn=%d HandlebarMode=%d)",
                           cfg.arm_mode == 2 ? "ingame_tracked" : "ingame",
-                          cfg.grab_bars ? 1 : 0);
+                          cfg.grab_bars ? 1 : 0,
+                          cfg.lean_to_turn_enabled ? 1 : 0, cfg.handlebar_mode_enabled ? 1 : 0);
                 if (cfg.arm_mode == 2) {
                     page_ = 2;
                     calib_hold_since_ = 0;

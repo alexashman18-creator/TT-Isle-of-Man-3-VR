@@ -68,6 +68,8 @@ float g_lean_ref_roll_deg = 0.0f;
 float g_bar_ref_roll_deg = 0.0f;
 float g_bar_ref_twist_deg = 0.0f;
 float g_bar_filtered = 0.0f;
+float g_lean_filtered = 0.0f;
+ULONGLONG g_steer_filter_tick = 0;
 bool g_bar_calibrated = false;
 
 // Rumble state from XInputSetState
@@ -664,17 +666,40 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
         lt = std::max(lt, std::clamp(g_twist_brake_filtered, 0.0f, 1.0f));
     }
 
-    // Optional immersive steering: Lean-to-Turn
+    // Frame delta for the time-constant steering filters (frame-rate independent).
+    float steer_dt = 0.0111f;
+    {
+        const ULONGLONG now_sf = GetTickCount64();
+        if (g_steer_filter_tick != 0 && now_sf > g_steer_filter_tick) {
+            steer_dt = std::clamp(static_cast<float>(now_sf - g_steer_filter_tick) * 0.001f, 0.001f, 0.1f);
+        }
+        g_steer_filter_tick = now_sf;
+    }
+    auto shape_steer = [](float value_deg, float dz, float range_deg, float curve) -> float {
+        const float a = std::fabs(value_deg);
+        if (a <= dz) return 0.0f;
+        const float denom = std::max(4.0f, range_deg - dz);
+        const float norm = std::clamp((a - dz) / denom, 0.0f, 1.0f);
+        const float shaped = (curve > 1.001f) ? std::pow(norm, curve) : norm;
+        return (value_deg < 0.0f) ? -shaped : shaped;
+    };
+    auto time_filter = [](float prev, float target, float tau, float dt) -> float {
+        if (tau <= 0.0005f) return target;
+        const float a = 1.0f - std::exp(-dt / tau);
+        return prev + (target - prev) * a;
+    };
+
+    // Optional immersive steering: Lean-to-Turn (head roll relative to the calibrated neutral)
     float immersive_steer = 0.0f;
     bool immersive_active = false;
+    float lean_out = 0.0f;
+    float bar_out = 0.0f;
     if (g_in_cfg.lean_to_turn_enabled) {
         const float roll_deg = QuatRollRad(hmd_rel_q) * kRadToDeg - g_lean_ref_roll_deg;
-        float roll_in = 0.0f;
-        const float dz = g_in_cfg.lean_deadzone_deg;
-        if (std::fabs(roll_deg) > dz) {
-            const float sign = (roll_deg < 0.0f) ? -1.0f : 1.0f;
-            roll_in = sign * ((std::fabs(roll_deg) - dz) / 25.0f) * g_in_cfg.lean_sensitivity;
-        }
+        const float roll_in = shape_steer(roll_deg, g_in_cfg.lean_deadzone_deg,
+                                          g_in_cfg.lean_range_deg,
+                                          std::clamp(g_in_cfg.lean_curve, 1.0f, 2.5f))
+                            * g_in_cfg.lean_sensitivity;
         float lat_in = 0.0f;
         constexpr float kLatDz = 0.03f;
         if (std::fabs(hmd_rel_p.x) > kLatDz && g_in_cfg.lean_lateral_weight > 0.0f) {
@@ -683,10 +708,11 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
                    * g_in_cfg.lean_lateral_weight * g_in_cfg.lean_sensitivity;
         }
         const float lean_val = std::clamp(roll_in + lat_in, -1.0f, 1.0f);
-        if (std::fabs(lean_val) > 0.001f) {
-            immersive_steer += lean_val;
-            immersive_active = true;
-        }
+        g_lean_filtered = time_filter(g_lean_filtered, lean_val, g_in_cfg.lean_smoothing, steer_dt);
+        lean_out = g_lean_filtered;
+        if (std::fabs(lean_out) > 0.001f) immersive_active = true;
+    } else {
+        g_lean_filtered = 0.0f;
     }
 
     // Optional immersive steering: Virtual Handlebars (bike-plane roll) + Twist Throttle
@@ -699,22 +725,12 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
         }
         const float roll_deg = cur_roll - g_bar_ref_roll_deg;
         g_last_bar_roll_rad.store(roll_deg * 0.0174532925f);
-        const float dz = g_in_cfg.handlebar_deadzone_deg;
-        float raw_bar = 0.0f;
-        if (std::fabs(roll_deg) > dz) {
-            const float sign = (roll_deg < 0.0f) ? -1.0f : 1.0f;
-            const float denom = std::max(5.0f, g_in_cfg.handlebar_range_deg - dz);
-            const float norm = std::clamp((std::fabs(roll_deg) - dz) / denom, 0.0f, 1.0f);
-            const float curve = std::clamp(g_in_cfg.handlebar_curve, 1.0f, 2.5f);
-            const float shaped = (curve > 1.001f) ? std::pow(norm, curve) : norm;
-            raw_bar = sign * shaped;
-        }
-        const float sm = std::clamp(g_in_cfg.handlebar_smoothing, 0.0f, 0.5f);
-        g_bar_filtered = (sm > 0.001f) ? (g_bar_filtered * sm + raw_bar * (1.0f - sm)) : raw_bar;
-        if (std::fabs(g_bar_filtered) > 0.0005f) {
-            immersive_steer += g_bar_filtered;
-            immersive_active = true;
-        }
+        const float raw_bar = shape_steer(roll_deg, g_in_cfg.handlebar_deadzone_deg,
+                                          g_in_cfg.handlebar_range_deg,
+                                          std::clamp(g_in_cfg.handlebar_curve, 1.0f, 2.5f));
+        g_bar_filtered = time_filter(g_bar_filtered, raw_bar, g_in_cfg.handlebar_smoothing, steer_dt);
+        bar_out = g_bar_filtered;
+        if (std::fabs(bar_out) > 0.0005f) immersive_active = true;
         if (g_in_cfg.handlebar_twist_throttle) {
             const float twist_deg = ComputeRightHandPitchDeg(ctrl.right_grip_pose, ref_inv_yaw)
                                   - (g_bar_calibrated ? g_bar_ref_twist_deg : 0.0f);
@@ -731,8 +747,11 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
         // Both hands hold the bars: hand steering replaces the stick (and other immersive modes)
         lx = g_grab.steer;
     } else if (immersive_active) {
+        // Combine lean + handlebars: same direction adds (clamped), opposite directions partly cancel,
+        // so the two never fight for control. Then add the stick unless OverrideStick is on.
+        immersive_steer = std::clamp(lean_out + bar_out, -1.0f, 1.0f);
         if (g_in_cfg.steering_override_stick) {
-            lx = std::clamp(immersive_steer, -1.0f, 1.0f);
+            lx = immersive_steer;
         } else {
             lx = std::clamp(lx + immersive_steer, -1.0f, 1.0f);
         }

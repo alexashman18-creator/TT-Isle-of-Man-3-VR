@@ -2657,7 +2657,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     SaveVrConfig(g_exe_dir + L"\\TT3VR.ini", g_cfg);
                     Log::Line("[config] Saved settings from VR Menu to TT3VR.ini");
                     Log::Line("[config] saved ArmMode=%s HandsVisible=%d ArmsVisible=%d GrabBars=%d RenderScale=%.2f AutoQuality=%d GameAA=%s",
-                              g_cfg.arm_mode == 1 ? "ingame" : "generated", g_cfg.hands_visible ? 1 : 0,
+                              g_cfg.arm_mode == 2 ? "ingame_tracked" : "ingame", g_cfg.hands_visible ? 1 : 0,
                               g_cfg.arms_visible ? 1 : 0, g_cfg.grab_bars ? 1 : 0,
                               g_cfg.render_scale, g_cfg.auto_quality ? 1 : 0, GameAaName(g_cfg.game_anti_aliasing));
                 }
@@ -3031,6 +3031,10 @@ DWORD WINAPI InitThread(LPVOID) {
               g_cfg.controller_override_real_pad ? 1 : 0, g_cfg.haptics_intensity,
               g_cfg.lean_to_turn_enabled ? 1 : 0, g_cfg.handlebar_mode_enabled ? 1 : 0,
               g_cfg.handlebar_twist_throttle ? 1 : 0);
+    Log::Line("[config] Steering tune: Handlebar(dz=%.2f deg range=%.1f deg curve=%.2f tau=%.3fs) Lean(dz=%.2f deg range=%.1f deg curve=%.2f sens=%.2f lateral=%.2f tau=%.3fs) OverrideStick=%d",
+              g_cfg.handlebar_deadzone_deg, g_cfg.handlebar_range_deg, g_cfg.handlebar_curve, g_cfg.handlebar_smoothing,
+              g_cfg.lean_deadzone_deg, g_cfg.lean_range_deg, g_cfg.lean_curve, g_cfg.lean_sensitivity,
+              g_cfg.lean_lateral_weight, g_cfg.lean_smoothing, g_cfg.steering_override_stick ? 1 : 0);
     Log::Line("[config] Foveated=%d(r=%.2f) HudMode=%d(d=%.2f,s=%.2f,h=%.2f) Hands=%d(snap=%d) Comfort=(hlock=%.2f,vig=%.2f,shake=%.2f) Haptics=(eng=%.2f,kerb=%.2f,slip=%.2f,land=%.2f)",
               g_cfg.foveated_mode, g_cfg.foveated_inner_radius,
               g_cfg.hud_mode, g_cfg.hud_distance, g_cfg.hud_size, g_cfg.hud_height,

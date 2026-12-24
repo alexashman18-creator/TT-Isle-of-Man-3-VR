@@ -7,6 +7,10 @@ All notable changes to TT3 VR are listed here.
 ## [Unreleased]
 
 ### Added
+- **ARMS link to steering**: switching ARMS to In-Game Tracked in the VR menu also turns on Lean-to-Turn and Handlebar steering; switching back to In-Game (On Bars) turns both off. This happens once, at the moment of switching, so either setting can still be changed by hand afterwards and is saved.
+- **More responsive handlebar and lean steering**: smaller deadzones, a lower full-lock angle, a gentler curve and a short time-constant filter. New ini keys `LeanRangeDeg`, `LeanCurve` and `LeanSmoothing`; the tuned values are logged at startup.
+
+### Added
 - **In-Game Tracked Rider Arms (`ArmMode=ingame_tracked`)**: hooks TT3's native PlayAll `IKHand::UpdateTarget` (RVA `0x002BB1F0`) to drive the real motorcyclist `arms_only` mesh (gloves and leather sleeves) via the engine's built-in 2-bone IK solver from your Quest 3 Touch controllers in first-person Helmet and Cockpit views (Player 0 only; full body and other riders unaffected).
 - **Real-bar Grip-to-Bars & Finger IK Detach**: when `GrabBars=1`, reaching within `GrabRadius` of the actual 3D handlebar grip triggers the grab-ready haptic pulse and squeezing Grip (Hold or Toggle mode) smoothly blends your gloved hand onto the game's animated bar pose; releasing smoothly detaches both the hand and finger IK weights from the levers.
 - **Fixed Hand-Bone Orientation & Palm Offset**: replaces bar-relative delta rotation with a fixed canonical bone-axis basis derived once per hand (`det = +1`, mirrored left/right) plus a 7.5 cm wrist-to-palm offset so gloved palms sit naturally at the Touch controller grips.
