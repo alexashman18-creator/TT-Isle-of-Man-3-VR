@@ -112,8 +112,7 @@ VrMenu g_menu;
 VrFoveated g_foveated;
 VrHapticsSynth g_haptics;
 bool g_foveated_init_attempted = false;
-int g_auto_vrs_boost = 0;            // 0..2 extra VRS aggressiveness from AutoQuality
-float g_auto_vrs_radius_delta = 0.0f;
+// AutoQuality only adjusts RenderScale (floor 0.85, ceiling 1.00) at safe reset points; never VRS.
 ULONGLONG g_auto_quality_last_step = 0;
 ULONGLONG g_auto_scale_last_step = 0;
 int g_auto_over_budget_ticks = 0;
@@ -200,6 +199,9 @@ std::atomic<ULONGLONG> g_reset_pending_tick{0};
 std::atomic<std::uint64_t> g_last_reset_end_frame{0};
 std::atomic<bool> g_reset_ever_completed{false};
 std::atomic<int> g_detect_loading_active{-1};
+std::atomic<bool> g_detect_in_race_level{false};
+std::atomic<bool> g_post_switch_reinit_done{false};
+std::atomic<bool> g_pending_render_scale_change{false};
 std::atomic<std::uint64_t> g_vr_enable_frame{0};
 constexpr std::uint64_t kPostResetSettleFrames = 8;
 constexpr std::uint64_t kPostVrEnableDualSettleFrames = 3;
@@ -653,6 +655,13 @@ bool DetectGameplayState(const char*& out_reason) {
         if (riding && d.helmet_recent && !d.cinema_level) g_helmet_seen_while_riding = true;
         d.helmet_required = g_helmet_seen_while_riding ? 1 : 0;
         // Allow cycling to no-helmet/handlebar/chase cameras without dropping out of VR
+    }
+
+    if (d.cinema_level != 0 || d.loading_active > 0) {
+        g_detect_in_race_level.store(false);
+        g_post_switch_reinit_done.store(false);
+    } else if (d.loading_active == 0 && d.gbuf_recent && d.drl_passes >= 30 && d.level_name[0] != '\0') {
+        g_detect_in_race_level.store(true);
     }
 
     g_det = d;
@@ -1455,14 +1464,14 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
 }
 
 void ComputeEffectiveVrs(int& out_mode, float& out_radius) {
-    out_mode = std::clamp(g_cfg.foveated_mode + (g_cfg.auto_quality ? g_auto_vrs_boost : 0), 0, 3);
+    // Only the user's explicit Foveated setting controls VRS; AutoQuality never enables or boosts VRS.
+    out_mode = std::clamp(g_cfg.foveated_mode, 0, 3);
     if (out_mode == 0) {
         out_radius = 0.0f;
         return;
     }
     static constexpr float kBaseRadii[4] = {0.0f, 0.48f, 0.38f, 0.30f};
     float base_r = (g_cfg.foveated_inner_radius > 0.01f) ? g_cfg.foveated_inner_radius : kBaseRadii[out_mode];
-    if (g_cfg.auto_quality) base_r -= g_auto_vrs_radius_delta;
     if (g_cfg.motion_foveation && g_bike_speed_mps > 25.0f) {
         // Above ~90 km/h up to ~270 km/h, tighten outer VRS ring by up to -0.07 (center apex stays 1x1)
         const float t = std::clamp((g_bike_speed_mps - 25.0f) / 50.0f, 0.0f, 1.0f);
@@ -1511,40 +1520,31 @@ void UpdateAutoQualityAndSpeed() {
         : (g_xr.RuntimeRefreshHz() >= 60.0 ? g_xr.RuntimeRefreshHz() : 90.0);
     const double budget_ms = 1000.0 / target_hz;
 
+    // AutoQuality only nudges RenderScale (floor 0.85, ceiling 1.00) and applies at the next safe
+    // reset point (menu/cinema), never mid-ride and never touching VRS/foveated rendering.
     if (gpu_ms > budget_ms * 0.90) {
         ++g_auto_over_budget_ticks;
         g_auto_under_budget_ticks = 0;
-        if (g_auto_over_budget_ticks >= 2) {
-            if (g_cfg.foveated_mode + g_auto_vrs_boost < 3) {
-                ++g_auto_vrs_boost;
-                g_auto_over_budget_ticks = 0;
-                Log::Line("[auto-quality] gpu=%.2f ms > %.2f ms (%.0f Hz) -> VRS boost=%d",
-                          gpu_ms, budget_ms * 0.90, target_hz, g_auto_vrs_boost);
-            } else if (g_auto_vrs_radius_delta < 0.06f) {
-                g_auto_vrs_radius_delta += 0.03f;
-                g_auto_over_budget_ticks = 0;
-                Log::Line("[auto-quality] gpu=%.2f ms > %.2f ms -> VRS radius delta=%.2f",
-                          gpu_ms, budget_ms * 0.90, g_auto_vrs_radius_delta);
-            } else if (g_auto_over_budget_ticks >= 6 && g_cfg.render_scale > 0.805f && (now - g_auto_scale_last_step) > 20000) {
-                g_cfg.render_scale = std::max(0.80f, g_cfg.render_scale - 0.05f);
-                g_vr_resize_triggered.store(false);
-                g_auto_scale_last_step = now;
-                g_auto_over_budget_ticks = 0;
-                Log::Line("[auto-quality] Sustained over budget (gpu=%.2f ms) -> RenderScale=%.2f",
-                          gpu_ms, g_cfg.render_scale);
-            }
+        if (g_auto_over_budget_ticks >= 6 && g_cfg.render_scale > 0.855f && (now - g_auto_scale_last_step) > 20000) {
+            g_cfg.render_scale = std::max(0.85f, std::round((g_cfg.render_scale - 0.05f) * 20.0f) / 20.0f);
+            g_vr_resize_triggered.store(false);
+            g_pending_render_scale_change.store(true);
+            g_auto_scale_last_step = now;
+            g_auto_over_budget_ticks = 0;
+            Log::Line("[auto-quality] Sustained over budget (gpu=%.2f ms > %.2f ms @ %.0f Hz) -> queued RenderScale=%.2f (applies at next menu/cinema)",
+                      gpu_ms, budget_ms * 0.90, target_hz, g_cfg.render_scale);
         }
     } else if (gpu_ms < budget_ms * 0.74) {
         ++g_auto_under_budget_ticks;
         g_auto_over_budget_ticks = 0;
-        if (g_auto_under_budget_ticks >= 4) {
-            if (g_auto_vrs_radius_delta > 0.005f) {
-                g_auto_vrs_radius_delta = std::max(0.0f, g_auto_vrs_radius_delta - 0.03f);
-                g_auto_under_budget_ticks = 0;
-            } else if (g_auto_vrs_boost > 0) {
-                --g_auto_vrs_boost;
-                g_auto_under_budget_ticks = 0;
-            }
+        if (g_auto_under_budget_ticks >= 8 && g_cfg.render_scale < 0.995f && (now - g_auto_scale_last_step) > 20000) {
+            g_cfg.render_scale = std::min(1.00f, std::round((g_cfg.render_scale + 0.05f) * 20.0f) / 20.0f);
+            g_vr_resize_triggered.store(false);
+            g_pending_render_scale_change.store(true);
+            g_auto_scale_last_step = now;
+            g_auto_under_budget_ticks = 0;
+            Log::Line("[auto-quality] Sustained headroom (gpu=%.2f ms < %.2f ms @ %.0f Hz) -> queued RenderScale=%.2f (applies at next menu/cinema)",
+                      gpu_ms, budget_ms * 0.74, target_hz, g_cfg.render_scale);
         }
     } else {
         g_auto_over_budget_ticks = 0;
@@ -1723,13 +1723,145 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     t_in_drl_pass = false;
 }
 
+struct RiderArmsHideState {
+    bool disabled = false;
+    bool arms_hidden = false;
+    std::uintptr_t arms_node = 0;
+    uint16_t saved_arms_flags[2] = {0, 0};
+    bool extra_hidden = false;
+    std::uintptr_t extra_node = 0;
+    uint16_t saved_extra_flags[2] = {0, 0};
+};
+RiderArmsHideState g_rider_arms_hide;
+
+void UpdateRiderArmsVisibility(std::uintptr_t rider) {
+    constexpr std::uintptr_t kRiderArmsOnlyOff = 0x1000u;
+    constexpr std::uintptr_t kRiderArmsExtraOff = 0x0FF8u;
+    constexpr std::uintptr_t kRiderSavedFlagsOff = 0x1018u;
+    constexpr std::uintptr_t kRiderNotHelmetViewOff = 0x116Bu;
+    constexpr std::uintptr_t kNodeFlags0Off = 0x74u;
+    constexpr std::uintptr_t kNodeFlags1Off = 0x76u;
+    constexpr uint16_t kHideMask = 0x0010u | 0x0200u;
+
+    if (g_rider_arms_hide.disabled || rider < 0x10000u) return;
+
+    // Fast path for Static mode when we haven't hidden anything: completely untouched.
+    const bool free_mode = (g_cfg.arm_mode == 0);
+    if (!free_mode && !g_rider_arms_hide.arms_hidden && !g_rider_arms_hide.extra_hidden) {
+        return;
+    }
+
+    auto disable_feature = [](const char* reason) {
+        g_rider_arms_hide.disabled = true;
+        g_rider_arms_hide.arms_hidden = false;
+        g_rider_arms_hide.extra_hidden = false;
+        Log::Line("[arms] Rider arms_only hiding disabled (%s)", reason);
+    };
+
+    uint8_t not_in_helmet = 1;
+    if (!SafeRead(rider + kRiderNotHelmetViewOff, not_in_helmet)) {
+        disable_feature("SafeRead rider+0x116B failed");
+        return;
+    }
+    const bool in_helmet_view = (not_in_helmet == 0);
+
+    std::uintptr_t arms_node = 0;
+    if (!SafeRead(rider + kRiderArmsOnlyOff, arms_node)) {
+        disable_feature("SafeRead rider+0x1000 failed");
+        return;
+    }
+    uint16_t rider_saved_flags = 0;
+    SafeRead(rider + kRiderSavedFlagsOff, rider_saved_flags);
+
+    const bool want_hide = free_mode && g_vr_camera_enabled.load() && in_helmet_view;
+
+    if (want_hide) {
+        if (arms_node >= 0x10000u) {
+            uint16_t f0 = 0, f1 = 0;
+            if (!SafeRead(arms_node + kNodeFlags0Off, f0) || !SafeRead(arms_node + kNodeFlags1Off, f1)) {
+                disable_feature("SafeRead arms_only flags failed");
+                return;
+            }
+            const uint16_t nf0 = static_cast<uint16_t>(f0 & ~kHideMask);
+            const uint16_t nf1 = static_cast<uint16_t>(f1 & ~kHideMask);
+            if (!g_rider_arms_hide.arms_hidden || g_rider_arms_hide.arms_node != arms_node) {
+                g_rider_arms_hide.arms_node = arms_node;
+                g_rider_arms_hide.saved_arms_flags[0] = (f0 != 0) ? f0 : rider_saved_flags;
+                g_rider_arms_hide.saved_arms_flags[1] = (f1 != 0) ? f1 : rider_saved_flags;
+                g_rider_arms_hide.arms_hidden = true;
+                Log::Line("[arms] Hiding game rider arms_only node=%p in helmet view (flags 0x%04X/0x%04X -> 0x%04X/0x%04X, saved=0x%04X)",
+                          reinterpret_cast<void*>(arms_node), f0, f1, nf0, nf1, rider_saved_flags);
+            }
+            if (nf0 != f0 && !SafeWrite(arms_node + kNodeFlags0Off, nf0)) {
+                disable_feature("SafeWrite arms_only+0x74 failed");
+                return;
+            }
+            if (nf1 != f1 && !SafeWrite(arms_node + kNodeFlags1Off, nf1)) {
+                disable_feature("SafeWrite arms_only+0x76 failed");
+                return;
+            }
+        }
+        if (g_cfg.hide_rider_arms_extra) {
+            std::uintptr_t extra_node = 0;
+            if (SafeRead(rider + kRiderArmsExtraOff, extra_node) && extra_node >= 0x10000u) {
+                uint16_t ef0 = 0, ef1 = 0;
+                if (SafeRead(extra_node + kNodeFlags0Off, ef0) && SafeRead(extra_node + kNodeFlags1Off, ef1)) {
+                    const uint16_t nef0 = static_cast<uint16_t>(ef0 & ~kHideMask);
+                    const uint16_t nef1 = static_cast<uint16_t>(ef1 & ~kHideMask);
+                    if (!g_rider_arms_hide.extra_hidden || g_rider_arms_hide.extra_node != extra_node) {
+                        g_rider_arms_hide.extra_node = extra_node;
+                        g_rider_arms_hide.saved_extra_flags[0] = (ef0 != 0) ? ef0 : rider_saved_flags;
+                        g_rider_arms_hide.saved_extra_flags[1] = (ef1 != 0) ? ef1 : rider_saved_flags;
+                        g_rider_arms_hide.extra_hidden = true;
+                        Log::Line("[arms] Hiding extra rider mesh node=%p (HideRiderArmsExtra=1, flags 0x%04X/0x%04X -> 0x%04X/0x%04X)",
+                                  reinterpret_cast<void*>(extra_node), ef0, ef1, nef0, nef1);
+                    }
+                    if (nef0 != ef0) SafeWrite(extra_node + kNodeFlags0Off, nef0);
+                    if (nef1 != ef1) SafeWrite(extra_node + kNodeFlags1Off, nef1);
+                }
+            }
+        }
+    } else {
+        if (g_rider_arms_hide.arms_hidden) {
+            if (in_helmet_view && arms_node >= 0x10000u && arms_node == g_rider_arms_hide.arms_node) {
+                const uint16_t rf0 = (rider_saved_flags != 0) ? rider_saved_flags : g_rider_arms_hide.saved_arms_flags[0];
+                const uint16_t rf1 = (rider_saved_flags != 0) ? rider_saved_flags : g_rider_arms_hide.saved_arms_flags[1];
+                if (SafeWrite(arms_node + kNodeFlags0Off, rf0) && SafeWrite(arms_node + kNodeFlags1Off, rf1)) {
+                    Log::Line("[arms] Restored game rider arms_only node=%p (flags -> 0x%04X/0x%04X)",
+                              reinterpret_cast<void*>(arms_node), rf0, rf1);
+                }
+            } else {
+                Log::Line("[arms] Released game rider arms_only hide state (in_helmet=%d)", in_helmet_view ? 1 : 0);
+            }
+            g_rider_arms_hide.arms_hidden = false;
+            g_rider_arms_hide.arms_node = 0;
+        }
+        if (g_rider_arms_hide.extra_hidden) {
+            std::uintptr_t extra_node = 0;
+            if (SafeRead(rider + kRiderArmsExtraOff, extra_node) && extra_node >= 0x10000u
+                && extra_node == g_rider_arms_hide.extra_node) {
+                const uint16_t rf0 = (rider_saved_flags != 0) ? rider_saved_flags : g_rider_arms_hide.saved_extra_flags[0];
+                const uint16_t rf1 = (rider_saved_flags != 0) ? rider_saved_flags : g_rider_arms_hide.saved_extra_flags[1];
+                SafeWrite(extra_node + kNodeFlags0Off, rf0);
+                SafeWrite(extra_node + kNodeFlags1Off, rf1);
+                Log::Line("[arms] Restored extra rider mesh node=%p (flags -> 0x%04X/0x%04X)",
+                          reinterpret_cast<void*>(extra_node), rf0, rf1);
+            }
+            g_rider_arms_hide.extra_hidden = false;
+            g_rider_arms_hide.extra_node = 0;
+        }
+    }
+}
+
 int __fastcall HelmetPlacementDetour(void* rider) {
     g_last_helmet_tick.store(GetTickCount64());
+    const std::uintptr_t rider_addr = reinterpret_cast<std::uintptr_t>(rider);
     std::uintptr_t helmet = 0;
-    SafeRead(reinterpret_cast<std::uintptr_t>(rider) + g_offsets.rider_helmet_actor, helmet);
+    SafeRead(rider_addr + g_offsets.rider_helmet_actor, helmet);
     t_placing_helmet = helmet;
     const int res = g_orig_helmet_placement(rider);
     t_placing_helmet = 0;
+    UpdateRiderArmsVisibility(rider_addr);
     return res;
 }
 
@@ -1950,7 +2082,8 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     if (std::fabs(applied_scale - g_cfg.render_scale) > 0.001f) {
                         applied_scale = g_cfg.render_scale;
                         g_vr_resize_triggered.store(false);  // Present re-checks size and calls SetDeviceResetNeeded
-                        Log::Line("[menu] RenderScale -> %.2f; render resolution will be re-applied", g_cfg.render_scale);
+                        g_pending_render_scale_change.store(true);
+                        Log::Line("[menu] RenderScale -> %.2f; render resolution will be re-applied at next safe reset", g_cfg.render_scale);
                     }
                     if (g_cfg.auto_switch_vr) {
                         g_manual_override_active.store(false);
@@ -2121,14 +2254,17 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     int target_w = 0, target_h = 0;
                     if (ComputeTargetVrRenderSize(target_w, target_h) && bbd.Width > 640) {
                         const bool is_vr_size = static_cast<int>(bbd.Width) == target_w && static_cast<int>(bbd.Height) == target_h;
-                        if (is_vr_size) {
+                        const bool need_post_switch_reinit = !g_post_switch_reinit_done.load() && g_detect_in_race_level.load();
+                        const bool need_scale_reset = !is_vr_size || g_pending_render_scale_change.load();
+                        if (!need_scale_reset && !need_post_switch_reinit) {
                             g_vr_resize_triggered.store(true);
+                            logged_skip_in_vr = false;
                         } else {
                             const bool safe_point = use_cinema || !g_vr_camera_enabled.load()
                                                  || g_detect_loading_active.load() > 0;
                             const ULONGLONG now_rs = GetTickCount64();
                             if (!safe_point) {
-                                if (!logged_skip_in_vr) {
+                                if (!logged_skip_in_vr && need_scale_reset) {
                                     logged_skip_in_vr = true;
                                     Log::Line("[vr] Backbuffer %ux%u differs from VR target %dx%d during stereo VR; not resizing mid-ride",
                                               bbd.Width, bbd.Height, target_w, target_h);
@@ -2142,9 +2278,16 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                                     g_dual_left_captured = false;
                                     g_reset_pending_tick.store(now_rs);
                                     g_reset_pending.store(true);
-                                    Log::Line("[vr] Triggering PlayAll DeviceReset (safe point, cinema=%d loading=%d): backbuffer %ux%u, VR target %dx%d",
-                                              use_cinema ? 1 : 0, g_detect_loading_active.load(), bbd.Width, bbd.Height, target_w, target_h);
+                                    g_pending_render_scale_change.store(false);
+                                    logged_skip_in_vr = false;
+                                    Log::Line("[vr] Triggering PlayAll DeviceReset (safe point, cinema=%d loading=%d reinit=%d): backbuffer %ux%u, VR target %dx%d",
+                                              use_cinema ? 1 : 0, g_detect_loading_active.load(), need_post_switch_reinit ? 1 : 0,
+                                              bbd.Width, bbd.Height, target_w, target_h);
                                     g_set_device_reset_needed(vdev, nullptr);
+                                    if (need_post_switch_reinit) {
+                                        g_post_switch_reinit_done.store(true);
+                                        Log::Line("[render] applied post-switch reinit");
+                                    }
                                 }
                             }
                         }

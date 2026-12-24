@@ -427,7 +427,7 @@ static void BuildUi() {
     Mk(L"BUTTON", L"Performance", BS_PUSHBUTTON, 24, 188, 150, 28, IDC_PRESET_PERF);
     Mk(L"BUTTON", L"Balanced", BS_PUSHBUTTON, 184, 188, 150, 28, IDC_PRESET_BAL);
     Mk(L"BUTTON", L"Ultra Sharp", BS_PUSHBUTTON, 344, 188, 150, 28, IDC_PRESET_ULTRA);
-    Mk(L"STATIC", L"Perf 0.75x | Balanced 1.00x | Ultra 1.25x render scale", 0, 504, 194, 256, 20, -1);
+    Mk(L"STATIC", L"Perf 0.85x | Balanced 1.00x | Ultra 1.25x (foveation off)", 0, 504, 194, 256, 20, -1);
 
     Mk(L"BUTTON", L"Common VR settings", BS_GROUPBOX, 12, 234, 754, 150, -1);
     struct { const wchar_t* label; int id; int col; int row; } f[] = {
@@ -472,9 +472,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case IDC_UNINSTALL: DoUninstall(); break;
         case IDC_LAUNCH: DoLaunch(); break;
         case IDC_OPENFOLDER: if (!g_gameDir.empty()) ShellExecuteW(h, L"open", g_gameDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
-        case IDC_PRESET_PERF:  ApplyPreset({ L"Performance", L"0.75", L"0", L"0.50", L"dual", L"high" }); break;
-        case IDC_PRESET_BAL:   ApplyPreset({ L"Balanced", L"1.00", L"0", L"0.60", L"dual", L"medium" }); break;
-        case IDC_PRESET_ULTRA: ApplyPreset({ L"Ultra Sharp", L"1.25", L"0", L"0.75", L"dual", L"low" }); break;
+        case IDC_PRESET_PERF:  ApplyPreset({ L"Performance", L"0.85", L"0", L"0.40", L"dual", L"off" }); break;
+        case IDC_PRESET_BAL:   ApplyPreset({ L"Balanced", L"1.00", L"1", L"0.45", L"dual", L"off" }); break;
+        case IDC_PRESET_ULTRA: ApplyPreset({ L"Ultra Sharp", L"1.25", L"0", L"0.55", L"dual", L"off" }); break;
         case IDC_LOAD: LoadSettingsToUi(); Log(L"Settings reloaded from TT3VR.ini"); break;
         case IDC_SAVE: SaveSettingsFromUi(); break;
         }
@@ -552,9 +552,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmd, int show) {
         }
         if (rc == 0 && cl.find(L"--preset=") != std::wstring::npos) {
             EnsureIni();
-            if (cl.find(L"--preset=performance") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"0.75"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.50"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"Foveated", L"Foveated", L"high"); }
-            else if (cl.find(L"--preset=balanced") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.00"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.60"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"Foveated", L"Foveated", L"medium"); }
-            else if (cl.find(L"--preset=ultra") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.25"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.75"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"Foveated", L"Foveated", L"low"); }
+            if (cl.find(L"--preset=performance") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"0.85"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.40"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"Foveated", L"Foveated", L"off"); }
+            else if (cl.find(L"--preset=balanced") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.00"); IniSet(L"VR", L"FXAA", L"1"); IniSet(L"VR", L"Sharpen", L"0.45"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"Foveated", L"Foveated", L"off"); }
+            else if (cl.find(L"--preset=ultra") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.25"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.55"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"Foveated", L"Foveated", L"off"); }
             IniSet(L"VR", L"ForceVrResolution", L"1");
         }
         if (cl.find(L"--detect") != std::wstring::npos) {

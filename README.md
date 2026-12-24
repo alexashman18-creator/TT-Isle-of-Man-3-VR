@@ -147,9 +147,9 @@ Hotkeys can be changed in `TT3VR.ini` (`MenuToggleKeyVK`, `RecenterKeyVK`, `Trac
 
 | Preset | RenderScale | Sharpen | FXAA | StereoMode | Foveated |
 | --- | --- | --- | --- | --- | --- |
-| Performance | 0.75 | 0.50 | 0 | dual | high |
-| Balanced (default) | 1.00 | 0.60 | 0 | dual | medium |
-| Ultra Sharp | 1.25 | 0.75 | 0 | dual | low |
+| Performance | 0.85 | 0.40 | 0 | dual | off |
+| Balanced (default) | 1.00 | 0.45 | 1 | dual | off |
+| Ultra Sharp | 1.25 | 0.55 | 0 | dual | off |
 
 Other useful keys:
 - `IPDScale`: stereo depth (1.0 = natural, default 1.25 = deeper 3D)
@@ -177,7 +177,7 @@ Auto-switching should drop to the flat screen for menus, pause and the map. Pres
 The game window may not have focus. The mod refocuses it when the VR session gets focus. Click the game window on the desktop, or press F10.
 
 **Performance is low or the image stutters.**
-- Use the Performance preset (`RenderScale=0.75`).
+- Use the Performance preset (`RenderScale=0.85`).
 - Close overlays and other GPU-heavy apps.
 - Turn off Mirrors Reflection / SSR and lower shadows.
 - `TT3VR.log` records `[perf]` GPU/CPU timings that show what's limiting it.

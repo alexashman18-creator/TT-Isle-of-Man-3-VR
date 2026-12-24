@@ -27,4 +27,15 @@ bool SafeRead(std::uintptr_t addr, T& out) {
     return true;
 }
 
+template <typename T>
+bool SafeWrite(std::uintptr_t addr, const T& val) {
+    static_assert(std::is_trivially_copyable<T>::value, "SafeWrite requires trivially copyable T");
+    if (addr < 0x10000) return false;
+    SIZE_T bytes_written = 0;
+    return WriteProcessMemory(GetCurrentProcess(),
+                              reinterpret_cast<LPVOID>(addr),
+                              &val, sizeof(T), &bytes_written) != 0
+        && bytes_written == sizeof(T);
+}
+
 }  // namespace tt3_vr

@@ -171,7 +171,7 @@ struct MenuEntry {
 constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_RECENTER,    "RECENTER & CALIBRATE", "Center your VR view and riding posture", false},
     {ITEM_MAIN_TARGET_FPS,  "TARGET FPS",           "Frame rate goal for Auto Quality (match Virtual Desktop)", false},
-    {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (100% Native) | 90Hz Balanced | 90Hz Perf", false},
+    {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (1.00) | 90Hz Balanced (0.90) | 90Hz Perf (0.85)", false},
     {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Steadies bike against your view. Off = original behaviour", false},
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
     {ITEM_MAIN_CONTROLS,    "CONTROLS",             "Standard/Grab Bars. L3 tap=Camera, L3 hold=Map", false},
@@ -184,10 +184,10 @@ constexpr MenuEntry kMainEntries[] = {
 constexpr MenuEntry kAdvEntries[] = {
     {ITEM_ADV_BACK,             "< BACK TO MAIN",          "Return to the main quick-settings page", false},
     {ITEM_ADV_HDR_PERF,         "-- DISPLAY & PERFORMANCE --", "", true},
-    {ITEM_AUTO_QUALITY,         "AUTO QUALITY",            "Steps VRS and scale automatically to hold Target FPS", false},
-    {ITEM_MOTION_FOVEATION,     "MOTION FOVEATION",        "Tightens outer VRS ring at high speed (apex stays sharp)", false},
+    {ITEM_AUTO_QUALITY,         "AUTO QUALITY",            "Lowers render scale slightly between rides to hold FPS. Never uses foveation", false},
+    {ITEM_MOTION_FOVEATION,     "MOTION FOVEATION",        "Only when Foveated VRS is ON: tightens outer ring at speed", false},
     {ITEM_TARGET_FPS,           "TARGET FPS",              "Auto uses Virtual Desktop Hz, or lock 72 / 80 / 90", false},
-    {ITEM_FOVEATED,             "FOVEATED VRS",            "NVIDIA Variable Rate Shading saves GPU on periphery", false},
+    {ITEM_FOVEATED,             "FOVEATED VRS",            "Optional NVIDIA VRS (off by default; can look blocky)", false},
     {ITEM_FOVEATED_RADIUS,      "VRS INNER RADIUS",        "Size of full-res 1x1 center circle (AUTO recommended)", false},
     {ITEM_RENDER_SCALE,         "RENDER SCALE",            "0.80-0.85 recommended for 90 FPS; 1.00 for 72 Hz", false},
     {ITEM_SHARPEN,              "CAS SHARPENING",          "Noise-gated sharpening (0.35-0.45 avoids foliage grain)", false},
@@ -239,8 +239,8 @@ constexpr int kAdvVisibleRows = 15;
 
 int DetectQualityPreset(const VrConfig& cfg) {
     if (cfg.foveated_mode == 0 && std::fabs(cfg.render_scale - 1.00f) < 0.02f && !cfg.auto_quality && cfg.target_refresh_hz == 72) return 0;
-    if (cfg.foveated_mode == 2 && std::fabs(cfg.render_scale - 0.85f) < 0.02f && !cfg.fxaa_enabled) return 1;
-    if (cfg.foveated_mode == 3 && std::fabs(cfg.render_scale - 0.80f) < 0.02f && !cfg.fxaa_enabled) return 2;
+    if (cfg.foveated_mode == 0 && std::fabs(cfg.render_scale - 0.90f) < 0.02f && !cfg.fxaa_enabled && cfg.target_refresh_hz == 90) return 1;
+    if (cfg.foveated_mode == 0 && std::fabs(cfg.render_scale - 0.85f) < 0.02f && !cfg.fxaa_enabled && cfg.target_refresh_hz == 90) return 2;
     return 3;
 }
 
@@ -256,22 +256,22 @@ void ApplyQualityPreset(VrConfig& cfg, int preset) {
         cfg.motion_foveation = false;
     } else if (preset == 1) {
         cfg.target_refresh_hz = 90;
-        cfg.render_scale = 0.85f;
-        cfg.foveated_mode = 2;
+        cfg.render_scale = 0.90f;
+        cfg.foveated_mode = 0;
         cfg.foveated_inner_radius = 0.0f;
         cfg.fxaa_enabled = false;
         cfg.sharpen_strength = 0.40f;
         cfg.auto_quality = true;
-        cfg.motion_foveation = true;
+        cfg.motion_foveation = false;
     } else {
         cfg.target_refresh_hz = 90;
-        cfg.render_scale = 0.80f;
-        cfg.foveated_mode = 3;
+        cfg.render_scale = 0.85f;
+        cfg.foveated_mode = 0;
         cfg.foveated_inner_radius = 0.0f;
         cfg.fxaa_enabled = false;
         cfg.sharpen_strength = 0.40f;
         cfg.auto_quality = true;
-        cfg.motion_foveation = true;
+        cfg.motion_foveation = false;
     }
 }
 

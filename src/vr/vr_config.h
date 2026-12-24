@@ -82,7 +82,7 @@ struct VrConfig {
     // [Foveated] NVIDIA Variable Rate Shading (NVAPI D3D11 VRS)
     int foveated_mode = 0;               // 0=off, 1=low, 2=medium, 3=high
     float foveated_inner_radius = 0.0f;  // 0.0 = preset default; else 0.15..0.75
-    bool auto_quality = false;            // Dynamically adjusts VRS (+ RenderScale if needed) to hold target Hz
+    bool auto_quality = false;            // Dynamically lowers/recovers RenderScale between rides to hold target Hz (never uses VRS)
     bool motion_foveation = false;        // Tightens outer VRS ring slightly at high bike speed
     int target_refresh_hz = 72;           // 0 = Auto (runtime Hz), or 72 / 80 / 90 / 120
     int camera_smoothing = 0;            // 0=Off, 1=Low, 2=Med (default), 3=High (pitch/roll jitter damper)
@@ -100,7 +100,8 @@ struct VrConfig {
 
     // [Arms] Visible arms, free/snap arm mode and grabbable handlebars (detachable arms)
     bool arms_visible = true;            // Draw forearm + upper arm (two-bone IK) from shoulders to hands
-    int arm_mode = 1;                    // 0 = free (hands follow Touch controllers), 1 = snap (legacy HandsSnapToBars)
+    int arm_mode = 1;                    // 0 = free (hands follow Touch controllers), 1 = static (game rider arms on bars)
+    bool hide_rider_arms_extra = false;  // Also hide secondary rider+0xff8 mesh in helmet view while ArmMode=free
     bool grab_bars = false;              // Squeeze grip near a virtual grip to hold the bars; both hands held = hand steering
     float grab_radius = 0.15f;           // Metres from the virtual grip within which a squeeze grabs
     float shoulder_width = 0.38f;        // Metres between shoulder joints
