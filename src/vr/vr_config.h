@@ -34,7 +34,7 @@ struct VrConfig {
     float render_scale = 1.00f;
     int render_width = 0;
     int render_height = 0;
-    bool fxaa_enabled = true;
+    bool fxaa_enabled = false;           // Extra post-FXAA pass in VR blit (off by default when GameAntiAliasing=FXAA)
     float sharpen_strength = 0.45f;
     int game_anti_aliasing = 1;          // Game s_eAntiAliasingMode: 0=Off, 1=FXAA, 2=TAA, 3=FXAA_TAA
 

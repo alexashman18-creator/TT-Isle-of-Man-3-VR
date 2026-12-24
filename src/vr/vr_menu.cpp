@@ -99,7 +99,6 @@ enum MenuItemId {
     ITEM_MAIN_QUALITY,
     ITEM_MAIN_BIKE_SMOOTH,
     ITEM_MAIN_CAM_SMOOTH,
-    ITEM_MAIN_CONTROLS,
     ITEM_MAIN_ARMS,
     ITEM_MAIN_CALIB_ARMS,
     ITEM_MAIN_WORLD_SCALE,
@@ -111,14 +110,11 @@ enum MenuItemId {
     // Display & Performance
     ITEM_ADV_HDR_PERF,
     ITEM_AUTO_QUALITY,
-    ITEM_MOTION_FOVEATION,
     ITEM_TARGET_FPS,
-    ITEM_FOVEATED,
-    ITEM_FOVEATED_RADIUS,
     ITEM_RENDER_SCALE,
-    ITEM_SHARPEN,
+    ITEM_GAME_AA,
     ITEM_FXAA,
-    ITEM_STEREO_MODE,
+    ITEM_SHARPEN,
     ITEM_AUTO_SWITCH,
     // View & Seat
     ITEM_ADV_HDR_VIEW,
@@ -130,13 +126,10 @@ enum MenuItemId {
     // Comfort
     ITEM_ADV_HDR_COMFORT,
     ITEM_CAM_SMOOTH,
-    ITEM_CAM_SHAKE,
     ITEM_HORIZON_LOCK,
     ITEM_VIGNETTE,
     // Controls & Arms
     ITEM_ADV_HDR_CTRL,
-    ITEM_HANDS_VISIBLE,
-    ITEM_ARMS_VISIBLE,
     ITEM_GRAB_BARS,
     ITEM_GRAB_GRIP_MODE,
     ITEM_GRAB_RADIUS,
@@ -149,12 +142,8 @@ enum MenuItemId {
     ITEM_LEAN_TURN,
     ITEM_HANDLEBAR,
     ITEM_OVERRIDE_PAD,
-    // HUD & Haptics
-    ITEM_ADV_HDR_HUD,
-    ITEM_HUD_MODE,
-    ITEM_HUD_DIST,
-    ITEM_HUD_SIZE,
-    ITEM_HUD_HEIGHT,
+    // Haptics
+    ITEM_ADV_HDR_HAPTICS,
     ITEM_HAPTICS,
     ITEM_HAPTICS_ENGINE,
     ITEM_HAPTICS_KERB,
@@ -174,72 +163,61 @@ constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_RECENTER,    "RECENTER & CALIBRATE", "Center your VR view and riding posture", false},
     {ITEM_MAIN_TARGET_FPS,  "TARGET FPS",           "Frame rate goal for Auto Quality (match Virtual Desktop)", false},
     {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (1.00) | 90Hz Balanced (0.90) | 90Hz Perf (0.85)", false},
-    {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Steadies bike against your view. Off = original behaviour", false},
+    {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Locks camera 1:1 to bike frame (Off = original camera)", false},
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
-    {ITEM_MAIN_CONTROLS,    "CONTROLS",             "Standard/Grab Bars. L3 tap=Camera, L3 hold=Map", false},
-    {ITEM_MAIN_ARMS,        "ARMS",                 "Static: hands on bars | Free: 1:1 Touch arms + grab bars", false},
-    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Free arms: stretch arms forward, hold both triggers to set arm length", false},
-    {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall bike and world size", false},
-    {ITEM_MAIN_ADVANCED,    "ADVANCED SETTINGS >",  "Full tuning: VRS, Auto Quality, HUD, IPD, seat, haptics", false},
+    {ITEM_MAIN_ARMS,        "ARMS",                 "Static: game hands on bars | Free: 1:1 Touch arms + optional grab bars", false},
+    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Stretch both arms straight out and hold both triggers", false},
+    {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall cockpit and world scale (first-person)", false},
+    {ITEM_MAIN_ADVANCED,    "ADVANCED SETTINGS >",  "Display, AA, view/seat, comfort, controls, haptics", false},
     {ITEM_MAIN_RESUME,      "SAVE & RESUME",        "Save settings to TT3VR.ini and close menu", false},
 };
 
 constexpr MenuEntry kAdvEntries[] = {
-    {ITEM_ADV_BACK,             "< BACK TO MAIN",          "Return to the main quick-settings page", false},
+    {ITEM_ADV_BACK,             "< BACK TO MAIN",           "Return to the main quick-settings page", false},
     {ITEM_ADV_HDR_PERF,         "-- DISPLAY & PERFORMANCE --", "", true},
-    {ITEM_AUTO_QUALITY,         "AUTO QUALITY",            "Lowers render scale slightly between rides to hold FPS. Never uses foveation", false},
-    {ITEM_MOTION_FOVEATION,     "MOTION FOVEATION",        "Only when Foveated VRS is ON: tightens outer ring at speed", false},
-    {ITEM_TARGET_FPS,           "TARGET FPS",              "Auto uses Virtual Desktop Hz, or lock 72 / 80 / 90", false},
-    {ITEM_FOVEATED,             "FOVEATED VRS",            "Optional NVIDIA VRS (off by default; can look blocky)", false},
-    {ITEM_FOVEATED_RADIUS,      "VRS INNER RADIUS",        "Size of full-res 1x1 center circle (AUTO recommended)", false},
-    {ITEM_RENDER_SCALE,         "RENDER SCALE",            "0.80-0.85 recommended for 90 FPS; 1.00 for 72 Hz", false},
-    {ITEM_SHARPEN,              "CAS SHARPENING",          "Noise-gated sharpening (0.35-0.45 avoids foliage grain)", false},
-    {ITEM_FXAA,                 "FXAA",                    "Keep OFF for sharpest VR (ON blurs fine foliage)", false},
-    {ITEM_STEREO_MODE,          "STEREO MODE",             "DUAL draws both eyes every frame; AFR alternates eyes", false},
-    {ITEM_AUTO_SWITCH,          "AUTO CINEMA/VR",          "Switch to flat 2D screen in menus and map automatically", false},
-    {ITEM_ADV_HDR_VIEW,         "-- VIEW & SEAT --",       "", true},
-    {ITEM_IPD_SCALE,            "IPD DEPTH SCALE",         "Stereo 3D depth multiplier (1.0=natural)", false},
-    {ITEM_FOV_MUL,              "FOV MULTIPLIER",          "Fine-tune VR field of view", false},
-    {ITEM_SEAT_FWD,             "SEAT FORWARD (M)",        "Move rider camera forward or back", false},
-    {ITEM_SEAT_UP,              "SEAT HEIGHT (M)",         "Move rider camera up or down", false},
-    {ITEM_WORLD_SCALE,          "WORLD SCALE",             "Overall bike and world scale", false},
-    {ITEM_ADV_HDR_COMFORT,      "-- COMFORT --",           "", true},
-    {ITEM_CAM_SMOOTH,           "CAMERA SMOOTHING",        "Smooths pitch/roll jitter and vertical bounce", false},
-    {ITEM_CAM_SHAKE,            "CAMERA SHAKE SCALE",      "Raw game shake pass-through (0.35 recommended)", false},
-    {ITEM_HORIZON_LOCK,         "HORIZON LOCK",            "Levels the horizon during bike lean (0%=off)", false},
-    {ITEM_VIGNETTE,             "COMFORT VIGNETTE",        "Darkens periphery at high speed/lean (0%=off)", false},
-    {ITEM_ADV_HDR_CTRL,         "-- CONTROLS & ARMS --",   "", true},
-    {ITEM_HANDS_VISIBLE,        "3D HANDS",                "Show gloved hands in VR", false},
-    {ITEM_ARMS_VISIBLE,         "VIRTUAL ARMS",            "Show rider forearms attached to hands", false},
-    {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",         "Steer by grabbing the bars with Touch grips", false},
-    {ITEM_GRAB_GRIP_MODE,       "GRAB GRIP MODE",          "Toggle grip on/off or hold grip to stay on bars", false},
-    {ITEM_GRAB_RADIUS,          "GRAB RADIUS (M)",         "Distance to handlebar grips to grab", false},
-    {ITEM_GRAB_STEER_SENS,      "GRAB STEER SENS",         "Handlebar steering sensitivity", false},
-    {ITEM_GRAB_STEER_RANGE,     "GRAB STEER RANGE",        "Degrees of bar turn for full lock", false},
-    {ITEM_GRAB_TWIST,           "GRAB TWIST THROTTLE",     "Twist right wrist for throttle while gripping bars", false},
-    {ITEM_TWIST_BRAKE,          "TWIST FWD = BRAKE",       "Twist right wrist forward for front brake", false},
-    {ITEM_TWIST_BRAKE_STRENGTH, "TWIST BRAKE POWER",       "Strength of twist-forward front brake", false},
-    {ITEM_GRAB_REAR_BRAKE,      "GRAB REAR BRAKE BTN",     "Button used for rear brake when Grab Bars is ON", false},
-    {ITEM_LEAN_TURN,            "LEAN-TO-TURN",            "Steer by leaning your head left/right", false},
-    {ITEM_HANDLEBAR,            "VIRTUAL BAR STEER",       "Steer by tilting Touch controllers without grabbing", false},
-    {ITEM_OVERRIDE_PAD,         "OVERRIDE REAL PAD",       "Use Touch controllers even if an Xbox pad is plugged in", false},
-    {ITEM_ADV_HDR_HUD,          "-- HUD & HAPTICS --",     "", true},
-    {ITEM_HUD_MODE,             "HUD MODE",                "Dash/floating/game HUD placement", false},
-    {ITEM_HUD_DIST,             "HUD DISTANCE (M)",        "Distance to VR HUD quad", false},
-    {ITEM_HUD_SIZE,             "HUD SCALE",               "Size of VR HUD quad", false},
-    {ITEM_HUD_HEIGHT,           "HUD HEIGHT (M)",          "Vertical offset of VR HUD quad", false},
-    {ITEM_HAPTICS,              "MASTER HAPTICS",          "Overall Touch controller rumble intensity", false},
-    {ITEM_HAPTICS_ENGINE,       "HAPTICS: ENGINE",         "Engine RPM vibration strength", false},
-    {ITEM_HAPTICS_KERB,         "HAPTICS: KERBS",          "Kerb and bump vibration strength", false},
-    {ITEM_HAPTICS_SLIP,         "HAPTICS: SLIP",           "Tyre slip rumble strength", false},
-    {ITEM_HAPTICS_LANDING,      "HAPTICS: LANDING",        "Jump landing thump strength", false},
-    {ITEM_ADV_SAVE,             "SAVE TO TT3VR.INI",       "Save all current settings to disk", false},
+    {ITEM_AUTO_QUALITY,         "AUTO QUALITY",             "Lowers runtime render scale between rides to hold FPS (never saved)", false},
+    {ITEM_TARGET_FPS,           "TARGET FPS",               "Auto uses Virtual Desktop Hz, or lock 72 / 80 / 90", false},
+    {ITEM_RENDER_SCALE,         "RENDER SCALE",             "1.00 for sharp 72 Hz; 0.85-0.90 for 90 Hz", false},
+    {ITEM_GAME_AA,              "ANTI-ALIASING (GAME)",     "Game's own AA kept active across resets (FXAA recommended)", false},
+    {ITEM_FXAA,                 "EXTRA EDGE SMOOTH (MOD)",  "Optional 2nd FXAA pass in VR blit. Keep OFF when Game AA is ON", false},
+    {ITEM_SHARPEN,              "CAS SHARPENING",           "Noise-gated sharpening (0.35-0.45 avoids foliage grain)", false},
+    {ITEM_AUTO_SWITCH,          "AUTO CINEMA/VR",           "Switch to flat 2D screen in menus and map automatically", false},
+    {ITEM_ADV_HDR_VIEW,         "-- VIEW & SEAT --",        "", true},
+    {ITEM_IPD_SCALE,            "IPD DEPTH SCALE",          "First-person 3D depth multiplier (third-person uses natural 1.0x)", false},
+    {ITEM_FOV_MUL,              "FOV MULTIPLIER",           "Fine-tune VR field of view", false},
+    {ITEM_SEAT_FWD,             "SEAT FORWARD (M)",         "Move rider camera forward or back (first-person)", false},
+    {ITEM_SEAT_UP,              "SEAT HEIGHT (M)",          "Move rider camera up or down (first-person)", false},
+    {ITEM_WORLD_SCALE,          "WORLD SCALE",              "Overall cockpit and world scale (first-person)", false},
+    {ITEM_ADV_HDR_COMFORT,      "-- COMFORT --",            "", true},
+    {ITEM_CAM_SMOOTH,           "CAMERA SMOOTHING",         "Smooths pitch/roll jitter and vertical bounce", false},
+    {ITEM_HORIZON_LOCK,         "HORIZON LOCK",             "Counter bike lean roll toward the horizon (0%=natural lean)", false},
+    {ITEM_VIGNETTE,             "SPEED VIGNETTE",           "Darkens peripheral edges at speed for motion comfort", false},
+    {ITEM_ADV_HDR_CTRL,         "-- CONTROLS & ARMS --",    "", true},
+    {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",          "Steer by gripping the virtual bars (Free movement only)", false},
+    {ITEM_GRAB_GRIP_MODE,       "GRAB GRIP MODE",           "Hold grip or toggle grip on/off to stay on bars", false},
+    {ITEM_GRAB_RADIUS,          "GRAB RADIUS (M)",          "Distance to handlebar grips to grab", false},
+    {ITEM_GRAB_STEER_SENS,      "GRAB STEER SENS",          "Handlebar steering sensitivity", false},
+    {ITEM_GRAB_STEER_RANGE,     "GRAB STEER RANGE",         "Degrees of bar turn for full lock", false},
+    {ITEM_GRAB_TWIST,           "GRAB TWIST THROTTLE",      "Twist right wrist for throttle while gripping bars", false},
+    {ITEM_TWIST_BRAKE,          "TWIST BRAKE",              "Twist right wrist forward for front brake while gripping", false},
+    {ITEM_TWIST_BRAKE_STRENGTH, "TWIST BRAKE STRENGTH",     "Multiplier on twist-forward braking force", false},
+    {ITEM_GRAB_REAR_BRAKE,      "GRAB REAR BRAKE BTN",      "Button used for rear brake when Grab Handlebars is ON", false},
+    {ITEM_LEAN_TURN,            "LEAN-TO-TURN",             "Steer slightly by leaning your head into corners", false},
+    {ITEM_HANDLEBAR,            "VIRTUAL BAR STEER",        "Steer by tilting Touch controllers without grabbing", false},
+    {ITEM_OVERRIDE_PAD,         "REPLACE REAL GAMEPAD",     "Hide physical Xbox pad while Touch controllers are active", false},
+    {ITEM_ADV_HDR_HAPTICS,      "-- HAPTICS --",            "", true},
+    {ITEM_HAPTICS,              "OVERALL HAPTICS",          "Master strength for Quest 3 controller rumble", false},
+    {ITEM_HAPTICS_ENGINE,       "ENGINE RUMBLE",            "Continuous engine vibration at speed", false},
+    {ITEM_HAPTICS_KERB,         "KERB RUMBLE",              "Sharp jolt when riding over track kerbs", false},
+    {ITEM_HAPTICS_SLIP,         "TYRE SLIP RUMBLE",         "Buzz when tyres break traction", false},
+    {ITEM_HAPTICS_LANDING,      "LANDING IMPACT",           "Heavy thud after crests and jumps", false},
+    {ITEM_ADV_SAVE,             "SAVE TO TT3VR.INI",        "Save all current settings to disk", false},
 };
 
 constexpr int kMainCount = static_cast<int>(sizeof(kMainEntries) / sizeof(kMainEntries[0]));
 
 // Main page entries actually shown: CALIBRATE ARMS only while Arms = Free movement.
-int BuildMainView(const VrConfig& cfg, MenuEntry* out) {
+int BuildMainView(const VrConfig& cfg, MenuEntry out[kMainCount]) {
     int n = 0;
     for (int i = 0; i < kMainCount; ++i) {
         if (kMainEntries[i].id == ITEM_MAIN_CALIB_ARMS && cfg.arm_mode != 0) continue;
@@ -250,41 +228,69 @@ int BuildMainView(const VrConfig& cfg, MenuEntry* out) {
 constexpr int kAdvCount  = static_cast<int>(sizeof(kAdvEntries) / sizeof(kAdvEntries[0]));
 constexpr int kAdvVisibleRows = 15;
 
+// Dependent items are greyed out (with an explanation in the hint bar) rather than silently fighting master settings.
+const char* DisabledReason(int id, const VrConfig& cfg) {
+    const bool free_arms = (cfg.arm_mode == 0);
+    const bool grab_active = free_arms && cfg.grab_bars;
+    switch (id) {
+        case ITEM_GRAB_BARS:
+            return free_arms ? nullptr : "Set by Arms: Static (switch Arms to Free movement)";
+        case ITEM_GRAB_GRIP_MODE:
+        case ITEM_GRAB_RADIUS:
+        case ITEM_GRAB_STEER_SENS:
+        case ITEM_GRAB_STEER_RANGE:
+        case ITEM_GRAB_TWIST:
+        case ITEM_GRAB_REAR_BRAKE:
+            if (!free_arms) return "Set by Arms: Static (switch Arms to Free movement)";
+            if (!cfg.grab_bars) return "Set by Grab Handlebars: OFF";
+            return nullptr;
+        case ITEM_TWIST_BRAKE:
+            if (!free_arms) return "Set by Arms: Static (switch Arms to Free movement)";
+            if (!cfg.grab_bars) return "Set by Grab Handlebars: OFF";
+            if (cfg.grab_twist_throttle) return "Unavailable while Grab Twist Throttle is ON";
+            return nullptr;
+        case ITEM_TWIST_BRAKE_STRENGTH:
+            if (!grab_active) return "Requires Arms: Free movement + Grab Handlebars ON";
+            if (cfg.grab_twist_throttle || !cfg.twist_brake) return "Requires Twist Brake ON (and Twist Throttle OFF)";
+            return nullptr;
+        case ITEM_HANDLEBAR:
+            return grab_active ? "Overridden while Grab Handlebars is ON" : nullptr;
+        default:
+            return nullptr;
+    }
+}
+
 int DetectQualityPreset(const VrConfig& cfg) {
-    if (cfg.foveated_mode == 0 && std::fabs(cfg.render_scale - 1.00f) < 0.02f && !cfg.auto_quality && cfg.target_refresh_hz == 72) return 0;
-    if (cfg.foveated_mode == 0 && std::fabs(cfg.render_scale - 0.90f) < 0.02f && !cfg.fxaa_enabled && cfg.target_refresh_hz == 90) return 1;
-    if (cfg.foveated_mode == 0 && std::fabs(cfg.render_scale - 0.85f) < 0.02f && !cfg.fxaa_enabled && cfg.target_refresh_hz == 90) return 2;
-    return 3;
+    if (std::fabs(cfg.render_scale - 1.00f) < 0.02f && !cfg.auto_quality && cfg.target_refresh_hz == 72
+        && cfg.game_anti_aliasing == 1 && !cfg.fxaa_enabled && std::fabs(cfg.sharpen_strength - 0.45f) < 0.03f) return 0;
+    if (std::fabs(cfg.render_scale - 0.90f) < 0.02f && cfg.auto_quality && cfg.target_refresh_hz == 90
+        && cfg.game_anti_aliasing == 1 && !cfg.fxaa_enabled && std::fabs(cfg.sharpen_strength - 0.40f) < 0.03f) return 1;
+    if (std::fabs(cfg.render_scale - 0.85f) < 0.02f && cfg.auto_quality && cfg.target_refresh_hz == 90
+        && cfg.game_anti_aliasing == 1 && !cfg.fxaa_enabled && std::fabs(cfg.sharpen_strength - 0.40f) < 0.03f) return 2;
+    return 3;  // Custom
 }
 
 void ApplyQualityPreset(VrConfig& cfg, int preset) {
+    cfg.foveated_mode = 0;
+    cfg.foveated_inner_radius = 0.0f;
+    cfg.motion_foveation = false;
+    cfg.game_anti_aliasing = 1;  // Game FXAA
+    cfg.fxaa_enabled = false;    // No double-blur mod FXAA
     if (preset == 0) {
         cfg.target_refresh_hz = 72;
         cfg.render_scale = 1.00f;
-        cfg.foveated_mode = 0;
-        cfg.foveated_inner_radius = 0.0f;
-        cfg.fxaa_enabled = true;
         cfg.sharpen_strength = 0.45f;
         cfg.auto_quality = false;
-        cfg.motion_foveation = false;
     } else if (preset == 1) {
         cfg.target_refresh_hz = 90;
         cfg.render_scale = 0.90f;
-        cfg.foveated_mode = 0;
-        cfg.foveated_inner_radius = 0.0f;
-        cfg.fxaa_enabled = false;
         cfg.sharpen_strength = 0.40f;
         cfg.auto_quality = true;
-        cfg.motion_foveation = false;
     } else {
         cfg.target_refresh_hz = 90;
         cfg.render_scale = 0.85f;
-        cfg.foveated_mode = 0;
-        cfg.foveated_inner_radius = 0.0f;
-        cfg.fxaa_enabled = false;
         cfg.sharpen_strength = 0.40f;
         cfg.auto_quality = true;
-        cfg.motion_foveation = false;
     }
 }
 
@@ -361,8 +367,9 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
     if (ctrl.left_stick_y > 0.55f || (GetAsyncKeyState(VK_UP) & 0x8000) != 0) dir_y = -1;
     else if (ctrl.left_stick_y < -0.55f || (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) dir_y = +1;
 
-    if (ctrl.left_stick_x < -0.55f || (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0) dir_x = -1;
-    else if (ctrl.left_stick_x > 0.55f || (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0) dir_x = +1;
+    // Right stick left/right (plus keyboard arrows / A) changes values; left stick is scroll-only.
+    if (ctrl.right_stick_x < -0.55f || (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0) dir_x = -1;
+    else if (ctrl.right_stick_x > 0.55f || (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0) dir_x = +1;
 
     const bool btn_a = ctrl.btn_a || ((GetAsyncKeyState(VK_RETURN) & 0x8000) != 0);
     const bool btn_b = ctrl.btn_b || ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0);
@@ -511,7 +518,7 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
 
     const int cur_id = entries[std::clamp(selected_, 0, count - 1)].id;
 
-    if (press_a || step_x) {
+    if ((press_a || step_x) && DisabledReason(cur_id, cfg) == nullptr) {
         const int delta = step_x ? dir_x : +1;
         bool changed = false;
 
@@ -548,17 +555,10 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 else cfg.camera_shake_scale = 0.15f;
                 changed = true;
                 break;
-            case ITEM_MAIN_CONTROLS:
             case ITEM_GRAB_BARS:
                 cfg.grab_bars = !cfg.grab_bars;
-                if (cfg.grab_bars) {
-                    cfg.arm_mode = 0;
-                    cfg.arms_visible = true;
-                    cfg.hands_visible = true;
-                }
-                Log::Line("[menu] Arms -> %s (via Controls, hands=%d arms=%d grab=%d)",
-                          cfg.arm_mode == 0 ? "free" : "static",
-                          cfg.hands_visible ? 1 : 0, cfg.arms_visible ? 1 : 0, cfg.grab_bars ? 1 : 0);
+                Log::Line("[menu] GrabBars -> %d (ArmMode=%s)",
+                          cfg.grab_bars ? 1 : 0, cfg.arm_mode == 0 ? "free" : "static");
                 changed = true;
                 break;
             case ITEM_MAIN_CALIB_ARMS:
@@ -585,10 +585,7 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                           cfg.hands_visible ? 1 : 0, cfg.arms_visible ? 1 : 0, cfg.grab_bars ? 1 : 0);
                 changed = true;
                 break;
-            case ITEM_ARMS_VISIBLE:
-                cfg.arms_visible = !cfg.arms_visible;
-                changed = true;
-                break;
+
             case ITEM_MAIN_WORLD_SCALE:
             case ITEM_WORLD_SCALE:
                 cfg.world_scale = std::clamp(cfg.world_scale + delta * 0.05f, 0.30f, 2.00f);
@@ -620,22 +617,12 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 cfg.auto_quality = !cfg.auto_quality;
                 changed = true;
                 break;
-            case ITEM_MOTION_FOVEATION:
-                cfg.motion_foveation = !cfg.motion_foveation;
-                changed = true;
-                break;
-            case ITEM_FOVEATED:
-                cfg.foveated_mode = std::clamp(cfg.foveated_mode + delta, 0, 3);
-                changed = true;
-                break;
-            case ITEM_FOVEATED_RADIUS:
-                if (cfg.foveated_inner_radius < 0.01f && delta > 0) cfg.foveated_inner_radius = 0.20f;
-                else if (cfg.foveated_inner_radius <= 0.16f && delta < 0) cfg.foveated_inner_radius = 0.0f;
-                else cfg.foveated_inner_radius = std::clamp(cfg.foveated_inner_radius + delta * 0.04f, 0.0f, 0.70f);
-                changed = true;
-                break;
             case ITEM_RENDER_SCALE:
                 cfg.render_scale = std::clamp(cfg.render_scale + delta * 0.05f, 0.65f, 1.30f);
+                changed = true;
+                break;
+            case ITEM_GAME_AA:
+                cfg.game_anti_aliasing = (cfg.game_anti_aliasing + delta + 4) % 4;
                 changed = true;
                 break;
             case ITEM_SHARPEN:
@@ -644,10 +631,6 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 break;
             case ITEM_FXAA:
                 cfg.fxaa_enabled = !cfg.fxaa_enabled;
-                changed = true;
-                break;
-            case ITEM_STEREO_MODE:
-                cfg.stereo_mode = (cfg.stereo_mode == 1) ? 0 : 1;
                 changed = true;
                 break;
             case ITEM_AUTO_SWITCH:
@@ -670,10 +653,7 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 cfg.seat_offset_up = std::clamp(cfg.seat_offset_up + delta * 0.02f, -0.50f, 0.50f);
                 changed = true;
                 break;
-            case ITEM_CAM_SHAKE:
-                cfg.camera_shake_scale = std::clamp(cfg.camera_shake_scale + delta * 0.05f, 0.0f, 1.0f);
-                changed = true;
-                break;
+
             case ITEM_HORIZON_LOCK:
                 cfg.horizon_lock = std::clamp(cfg.horizon_lock + delta * 0.10f, 0.0f, 1.0f);
                 changed = true;
@@ -682,10 +662,7 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 cfg.vignette_strength = std::clamp(cfg.vignette_strength + delta * 0.10f, 0.0f, 1.0f);
                 changed = true;
                 break;
-            case ITEM_HANDS_VISIBLE:
-                cfg.hands_visible = !cfg.hands_visible;
-                changed = true;
-                break;
+
             case ITEM_GRAB_GRIP_MODE:
                 cfg.grab_grip_mode = (cfg.grab_grip_mode == 0) ? 1 : 0;
                 changed = true;
@@ -734,22 +711,7 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 cfg.controller_override_real_pad = !cfg.controller_override_real_pad;
                 changed = true;
                 break;
-            case ITEM_HUD_MODE:
-                cfg.hud_mode = (cfg.hud_mode + delta + 3) % 3;
-                changed = true;
-                break;
-            case ITEM_HUD_DIST:
-                cfg.hud_distance = std::clamp(cfg.hud_distance + delta * 0.05f, 0.40f, 2.50f);
-                changed = true;
-                break;
-            case ITEM_HUD_SIZE:
-                cfg.hud_size = std::clamp(cfg.hud_size + delta * 0.05f, 0.30f, 1.50f);
-                changed = true;
-                break;
-            case ITEM_HUD_HEIGHT:
-                cfg.hud_height = std::clamp(cfg.hud_height + delta * 0.02f, -0.60f, 0.40f);
-                changed = true;
-                break;
+
             case ITEM_HAPTICS:
                 cfg.haptics_intensity = std::clamp(cfg.haptics_intensity + delta * 0.10f, 0.0f, 1.0f);
                 changed = true;
@@ -911,10 +873,15 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             DrawRect(14, ry, kWidth - 40, row_h - 4, RGBA(20, 26, 38, 175));
         }
 
+        const char* dis_reason = DisabledReason(e.id, cfg);
+        const bool disabled = (dis_reason != nullptr);
         const int text_y = ry + (row_h - 18) / 2;
-        DrawText(28, text_y, e.label, 2, sel ? RGBA(255, 255, 255) : RGBA(215, 225, 238));
+        const uint32_t lbl_col = disabled
+            ? (sel ? RGBA(155, 165, 180) : RGBA(110, 122, 140))
+            : (sel ? RGBA(255, 255, 255) : RGBA(215, 225, 238));
+        DrawText(28, text_y, e.label, 2, lbl_col);
 
-        valbuf[0] = ' ';
+        valbuf[0] = '\0';
         uint32_t val_col = RGBA(130, 210, 255);
         switch (e.id) {
             case ITEM_MAIN_RECENTER:
@@ -945,10 +912,6 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 val_col = cfg.camera_smoothing > 0 ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
                 break;
             }
-            case ITEM_MAIN_CONTROLS:
-                std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.grab_bars ? "GRAB BARS" : "STANDARD");
-                val_col = RGBA(130, 210, 255);
-                break;
             case ITEM_MAIN_CALIB_ARMS:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.arm_length_calibrated ? "[ PRESS A ] DONE" : "[ PRESS A ]");
                 val_col = RGBA(105, 240, 174);
@@ -956,10 +919,6 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_MAIN_ARMS:
                 std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.arm_mode == 0 ? "FREE MOVEMENT" : "STATIC");
                 val_col = cfg.arm_mode == 0 ? RGBA(105, 240, 174) : RGBA(130, 210, 255);
-                break;
-            case ITEM_ARMS_VISIBLE:
-                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.arms_visible ? "ON" : "OFF");
-                val_col = cfg.arms_visible ? RGBA(105, 240, 174) : RGBA(255, 138, 128);
                 break;
             case ITEM_MAIN_WORLD_SCALE:
             case ITEM_WORLD_SCALE:
@@ -981,33 +940,21 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.auto_quality ? "ON" : "OFF");
                 val_col = cfg.auto_quality ? RGBA(105, 240, 174) : RGBA(255, 138, 128);
                 break;
-            case ITEM_MOTION_FOVEATION:
-                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.motion_foveation ? "ON" : "OFF");
-                val_col = cfg.motion_foveation ? RGBA(105, 240, 174) : RGBA(255, 138, 128);
-                break;
-            case ITEM_FOVEATED: {
-                static const char* kF[4] = {"OFF", "LOW", "MEDIUM", "HIGH"};
-                std::snprintf(valbuf, sizeof(valbuf), "< %s >", kF[std::clamp(cfg.foveated_mode, 0, 3)]);
-                val_col = cfg.foveated_mode > 0 ? RGBA(105, 240, 174) : RGBA(255, 138, 128);
-                break;
-            }
-            case ITEM_FOVEATED_RADIUS:
-                if (cfg.foveated_inner_radius < 0.01f) std::snprintf(valbuf, sizeof(valbuf), "< AUTO >");
-                else std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.foveated_inner_radius);
-                break;
             case ITEM_RENDER_SCALE:
                 std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(cfg.render_scale * 100.0f + 0.5f));
                 break;
+            case ITEM_GAME_AA: {
+                static const char* kAa[4] = {"OFF", "FXAA", "TAA", "FXAA+TAA"};
+                std::snprintf(valbuf, sizeof(valbuf), "< %s >", kAa[std::clamp(cfg.game_anti_aliasing, 0, 3)]);
+                val_col = cfg.game_anti_aliasing > 0 ? RGBA(105, 240, 174) : RGBA(255, 138, 128);
+                break;
+            }
             case ITEM_SHARPEN:
-                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.sharpen_strength);
+                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(cfg.sharpen_strength * 100.0f + 0.5f));
                 break;
             case ITEM_FXAA:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.fxaa_enabled ? "ON" : "OFF");
-                val_col = cfg.fxaa_enabled ? RGBA(255, 213, 79) : RGBA(105, 240, 174);
-                break;
-            case ITEM_STEREO_MODE:
-                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.stereo_mode == 1 ? "DUAL" : "AFR");
-                val_col = cfg.stereo_mode == 1 ? RGBA(105, 240, 174) : RGBA(255, 213, 79);
+                val_col = cfg.fxaa_enabled ? RGBA(255, 213, 79) : RGBA(180, 190, 205);
                 break;
             case ITEM_AUTO_SWITCH:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.auto_switch_vr ? "ON" : "OFF");
@@ -1024,18 +971,14 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_SEAT_UP:
                 std::snprintf(valbuf, sizeof(valbuf), "< %+.2f >", cfg.seat_offset_up);
                 break;
-            case ITEM_CAM_SHAKE:
-                std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(cfg.camera_shake_scale * 100.0f + 0.5f));
-                break;
+
             case ITEM_HORIZON_LOCK:
                 std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(cfg.horizon_lock * 100.0f + 0.5f));
                 break;
             case ITEM_VIGNETTE:
                 std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(cfg.vignette_strength * 100.0f + 0.5f));
                 break;
-            case ITEM_HANDS_VISIBLE:
-                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.hands_visible ? "ON" : "OFF");
-                break;
+
             case ITEM_GRAB_BARS:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.grab_bars ? "ON" : "OFF");
                 break;
@@ -1072,20 +1015,7 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_OVERRIDE_PAD:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.controller_override_real_pad ? "ON" : "OFF");
                 break;
-            case ITEM_HUD_MODE: {
-                static const char* kH[3] = {"DASH", "FLOAT", "GAME"};
-                std::snprintf(valbuf, sizeof(valbuf), "< %s >", kH[std::clamp(cfg.hud_mode, 0, 2)]);
-                break;
-            }
-            case ITEM_HUD_DIST:
-                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.hud_distance);
-                break;
-            case ITEM_HUD_SIZE:
-                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.hud_size);
-                break;
-            case ITEM_HUD_HEIGHT:
-                std::snprintf(valbuf, sizeof(valbuf), "< %+.2f >", cfg.hud_height);
-                break;
+
             case ITEM_HAPTICS:
                 std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(cfg.haptics_intensity * 100.0f + 0.5f));
                 break;
@@ -1108,6 +1038,7 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             default:
                 break;
         }
+        if (disabled) val_col = RGBA(110, 122, 140);
         const int vw = static_cast<int>(std::strlen(valbuf)) * 12;
         DrawText(kWidth - 36 - vw, text_y, valbuf, 2, val_col);
     }
@@ -1126,8 +1057,11 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
     DrawRect(14, kHeight - 92, kWidth - 28, 36, RGBA(16, 30, 52, 240));
     DrawRectOutline(14, kHeight - 92, kWidth - 28, 36, 1, RGBA(56, 130, 210, 200));
     const uint64_t now = GetTickCount64();
+    const char* cur_disabled = DisabledReason(cur_e.id, cfg);
     if (!status_msg_.empty() && now < status_expire_tick_) {
         DrawText(24, kHeight - 81, status_msg_.c_str(), 2, RGBA(105, 240, 174));
+    } else if (cur_disabled) {
+        DrawText(24, kHeight - 79, cur_disabled, 1, RGBA(255, 210, 130));
     } else if (cur_e.hint && cur_e.hint[0]) {
         DrawText(24, kHeight - 79, cur_e.hint, 1, RGBA(215, 232, 250));
     }
@@ -1137,8 +1071,8 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
     char foot[128]{};
     std::snprintf(foot, sizeof(foot),
                   page_ == 0
-                      ? "STICK: MOVE/CHANGE  A: SELECT  B/L3+R3: CLOSE  [%s]"
-                      : "STICK: MOVE/CHANGE  A: SELECT  B: BACK TO MAIN  [%s]",
+                      ? "L-STICK: SCROLL  R-STICK/A: CHANGE  B/L3+R3: CLOSE  [%s]"
+                      : "L-STICK: SCROLL  R-STICK/A: CHANGE  B: BACK  [%s]",
                   state_label ? state_label : "OK");
     DrawText(20, kHeight - 31, foot, 1, RGBA(160, 185, 215));
 

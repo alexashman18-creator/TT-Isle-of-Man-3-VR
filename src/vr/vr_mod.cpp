@@ -836,7 +836,33 @@ void UpdateRecenterIfNeeded(const EyePoseState views[2]) {
     Log::Line("[vr] Recentered origin at (%.3f, %.3f, %.3f)", mid_pos.x, mid_pos.y, mid_pos.z);
 }
 
-void ComputeRelativePose(const EyePoseState views[2], int eye_or_center, Quat& out_q, Vec3& out_p) {
+std::atomic<bool> g_in_helmet_view{true};
+std::atomic<bool> g_is_third_person_cam{false};
+bool g_dual_is_third_person = false;
+
+// Ensure a PlayAll 3x4 camera world matrix has orthonormal unit-length basis columns
+// (prevents scaled/sheared chase camera nodes from distorting eye separation or RigidViewMatrix44).
+void OrthonormalizeCamera34(float m[12], float out_scales[3]) {
+    auto len3 = [](float x, float y, float z) { return std::sqrt(x * x + y * y + z * z); };
+    const float sx = len3(m[0], m[4], m[8]);
+    const float sy = len3(m[1], m[5], m[9]);
+    const float sz = len3(m[2], m[6], m[10]);
+    if (out_scales) { out_scales[0] = sx; out_scales[1] = sy; out_scales[2] = sz; }
+    if (sx < 1e-5f || sy < 1e-5f || sz < 1e-5f) return;
+
+    Vec3 c2{m[2] / sz, m[6] / sz, m[10] / sz};
+    Vec3 c1{m[1] / sy, m[5] / sy, m[9] / sy};
+    Vec3 c0{c1.y * c2.z - c1.z * c2.y, c1.z * c2.x - c1.x * c2.z, c1.x * c2.y - c1.y * c2.x};
+    const float l0 = len3(c0.x, c0.y, c0.z);
+    if (l0 < 1e-5f) return;
+    c0 = {c0.x / l0, c0.y / l0, c0.z / l0};
+    c1 = {c2.y * c0.z - c2.z * c0.y, c2.z * c0.x - c2.x * c0.z, c2.x * c0.y - c2.y * c0.x};
+    m[0] = c0.x; m[4] = c0.y; m[8]  = c0.z;
+    m[1] = c1.x; m[5] = c1.y; m[9]  = c1.z;
+    m[2] = c2.x; m[6] = c2.y; m[10] = c2.z;
+}
+
+void ComputeRelativePose(const EyePoseState views[2], int eye_or_center, bool is_third_person, Quat& out_q, Vec3& out_p) {
     const Vec3 mid_pos{
         0.5f * (views[0].pose.position.x + views[1].pose.position.x),
         0.5f * (views[0].pose.position.y + views[1].pose.position.y),
@@ -846,6 +872,38 @@ void ComputeRelativePose(const EyePoseState views[2], int eye_or_center, Quat& o
     const XrPosef& src = (eye_or_center == 1) ? views[1].pose : views[0].pose;
     const Quat q_raw{src.orientation.x, src.orientation.y, src.orientation.z, src.orientation.w};
     out_q = QuatNormalize(QuatMul(g_ref_inv_yaw, q_raw));
+
+    const Vec3 head_delta{mid_pos.x - g_ref_pos.x, mid_pos.y - g_ref_pos.y, mid_pos.z - g_ref_pos.z};
+    const Vec3 rot_head = QuatRotate(g_ref_inv_yaw, head_delta);
+
+    if (is_third_person) {
+        // Third-person chase cameras: build clean parallel stereo directly around the game's
+        // chase camera transform using natural 1.0x real-world IPD along the head/camera right
+        // vector (no IPDScale exaggeration, no cockpit SeatOffset, small comfortable head translation).
+        Vec3 rot_eye{0.0f, 0.0f, 0.0f};
+        if (eye_or_center >= 0) {
+            float real_ipd = 0.064f;
+            if (g_cfg.ipd_override > 0.0f) {
+                real_ipd = g_cfg.ipd_override;
+            } else {
+                const float dx = views[1].pose.position.x - views[0].pose.position.x;
+                const float dy = views[1].pose.position.y - views[0].pose.position.y;
+                const float dz = views[1].pose.position.z - views[0].pose.position.z;
+                const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d >= 0.045f && d <= 0.085f) real_ipd = d;
+            }
+            const float half = (eye_or_center == 1 ? +0.5f : -0.5f) * real_ipd;
+            const Vec3 right = QuatRotate(out_q, {1.0f, 0.0f, 0.0f});
+            rot_eye = {right.x * half, right.y * half, right.z * half};
+        }
+        constexpr float kChasePosScale = 0.25f;
+        out_p = {
+            rot_head.x * kChasePosScale + rot_eye.x,
+            rot_head.y * kChasePosScale + rot_eye.y,
+            rot_head.z * kChasePosScale + rot_eye.z,
+        };
+        return;
+    }
 
     Vec3 eye_off{0.0f, 0.0f, 0.0f};
     if (eye_or_center >= 0) {
@@ -862,8 +920,6 @@ void ComputeRelativePose(const EyePoseState views[2], int eye_or_center, Quat& o
         }
     }
 
-    const Vec3 head_delta{mid_pos.x - g_ref_pos.x, mid_pos.y - g_ref_pos.y, mid_pos.z - g_ref_pos.z};
-    const Vec3 rot_head = QuatRotate(g_ref_inv_yaw, head_delta);
     const Vec3 rot_eye = QuatRotate(g_ref_inv_yaw, eye_off);
 
     // SeatOffsetForward: negative moves back away from windscreen (+Z in right-handed -Z forward camera).
@@ -887,10 +943,11 @@ void ApplyEyeToViewContext(std::uintptr_t view_addr,
                            const float clean[12],
                            const float orig_proj[16],
                            const EyePoseState views[2],
-                           int eye) {
+                           int eye,
+                           bool is_third_person) {
     Quat q_rel{};
     Vec3 p_rel{};
-    ComputeRelativePose(views, eye, q_rel, p_rel);
+    ComputeRelativePose(views, eye, is_third_person, q_rel, p_rel);
 
     float tracked[12]{};
     ComposeCameraPose(clean, q_rel, p_rel, tracked);
@@ -1450,7 +1507,36 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
 
     float clean[12]{};
     if (!ReadCameraWorldTransform(cam_addr, clean)) return;
+    float clean_scales[3] = {1.0f, 1.0f, 1.0f};
+    OrthonormalizeCamera34(clean, clean_scales);
     UpdateBikeTelemetryWorld(clean);
+
+    // Detect third-person (chase) camera: helmet/cockpit/nose views sit on the bike (<1.5m from bike origin),
+    // while Near Chase and Far Chase sit ~2.5-4.5m behind it with rider+0x116B != 0.
+    float bike_dist = 0.0f;
+    if (g_has_bike_world) {
+        const float dx = clean[3]  - g_last_bike_world[3];
+        const float dy = clean[7]  - g_last_bike_world[7];
+        const float dz = clean[11] - g_last_bike_world[11];
+        bike_dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    const bool in_helmet = g_in_helmet_view.load();
+    const bool is_third_person = (!in_helmet && g_has_bike_world && bike_dist > 1.55f) || (g_has_bike_world && bike_dist > 2.20f);
+    const bool prev_tp = g_is_third_person_cam.exchange(is_third_person);
+    if (prev_tp != is_third_person) {
+        Quat qL{}, qR{}; Vec3 pL{}, pR{};
+        ComputeRelativePose(views, 0, is_third_person, qL, pL);
+        ComputeRelativePose(views, 1, is_third_person, qR, pR);
+        float tL[12]{}, tR[12]{};
+        ComposeCameraPose(clean, qL, pL, tL);
+        ComposeCameraPose(clean, qR, pR, tR);
+        const float ex = tR[3] - tL[3], ey = tR[7] - tL[7], ez = tR[11] - tL[11];
+        const float sep = std::sqrt(ex * ex + ey * ey + ez * ez);
+        Log::Line("[cam] mode=%s (helmet=%d bike_dist=%.2fm) clean_scale=(%.3f,%.3f,%.3f) eyeL=(%.3f,%.3f,%.3f) eyeR=(%.3f,%.3f,%.3f) sep=%.4fm",
+                  is_third_person ? "third-person" : "first-person", in_helmet ? 1 : 0, bike_dist,
+                  clean_scales[0], clean_scales[1], clean_scales[2],
+                  tL[3], tL[7], tL[11], tR[3], tR[7], tR[11], sep);
+    }
     ApplyComfortToCamera(clean);
 
     const std::uintptr_t transform = view_addr + g_offsets.view_transform;
@@ -1474,7 +1560,7 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
                        && (g_consecutive_scene_frames.load() >= 60);
     const int eye = use_dual ? 0 : static_cast<int>(g_frame_counter & 1u);
 
-    ApplyEyeToViewContext(view_addr, clean, orig_proj, views, eye);
+    ApplyEyeToViewContext(view_addr, clean, orig_proj, views, eye, is_third_person);
 
     g_main_view_rendered_this_frame.store(true);
     {
@@ -1491,6 +1577,7 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
         std::memcpy(g_dual_orig_proj, orig_proj, sizeof(orig_proj));
         g_dual_views[0] = views[0];
         g_dual_views[1] = views[1];
+        g_dual_is_third_person = is_third_person;
         g_dual_ready = true;
         g_dual_left_captured = false;
     } else {
@@ -1754,7 +1841,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     } else {
         g_dual_consecutive_failures = 0;
         // Reconfigure ViewContext[0] in-place for Right Eye (Eye 1) using the SAME frame's camera & OpenXR pose
-        ApplyEyeToViewContext(g_dual_view_ptr, g_dual_clean_cam, g_dual_orig_proj, g_dual_views, 1);
+        ApplyEyeToViewContext(g_dual_view_ptr, g_dual_clean_cam, g_dual_orig_proj, g_dual_views, 1, g_dual_is_third_person);
 
         QueryPerformanceCounter(&t2);
         // Pass 1: Render Right Eye into backbuffer (pool starts clean at 0/512; engine flushes normally at EndFrame)
@@ -1801,6 +1888,13 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
     constexpr uint16_t kHideMask = 0x0010u | 0x0200u;
 
     if (g_rider_arms_hide.disabled || rider < 0x10000u) return;
+
+    {
+        uint8_t nh_fast = 1;
+        if (SafeRead(rider + kRiderNotHelmetViewOff, nh_fast)) {
+            g_in_helmet_view.store(nh_fast == 0);
+        }
+    }
 
     // Fast path for Static mode when we haven't hidden anything: completely untouched.
     const bool free_mode = (g_cfg.arm_mode == 0);
@@ -1923,7 +2017,7 @@ int __fastcall HelmetPlacementDetour(void* rider) {
 }
 
 void __fastcall ActorSetWorldMatrixDetour(void* actor, const float* matrix) {
-    if (!g_cfg.carry_helmet || !g_vr_camera_enabled.load() || !g_xr.IsSessionRunning()
+    if (!g_cfg.carry_helmet || g_is_third_person_cam.load() || !g_vr_camera_enabled.load() || !g_xr.IsSessionRunning()
         || t_placing_helmet == 0 || reinterpret_cast<std::uintptr_t>(actor) != t_placing_helmet) {
         g_orig_actor_set_world_matrix(actor, matrix);
         return;
@@ -1947,7 +2041,7 @@ void __fastcall ActorSetWorldMatrixDetour(void* actor, const float* matrix) {
 
     Quat q_center{};
     Vec3 p_center{};
-    ComputeRelativePose(views, -1, q_center, p_center);
+    ComputeRelativePose(views, -1, false, q_center, p_center);
     float tracked_center[12]{};
     ComposeCameraPose(clean, q_center, p_center, tracked_center);
 
@@ -2176,6 +2270,10 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     if (g_cfg.auto_switch_vr) {
                         g_manual_override_active.store(false);
                     }
+                    if (g_cfg.game_anti_aliasing != g_desired_game_aa.load()) {
+                        g_desired_game_aa.store(g_cfg.game_anti_aliasing);
+                        EnsureGameAntiAliasing("vr-menu", false);
+                    }
                 }
                 if (ma.save_requested) {
                     SaveVrConfig(g_exe_dir + L"\\TT3VR.ini", g_cfg);
@@ -2193,7 +2291,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             Quat hmd_q{};
             Vec3 hmd_p{};
             if (views_ok && g_has_reference) {
-                ComputeRelativePose(views, -1, hmd_q, hmd_p);
+                ComputeRelativePose(views, -1, false, hmd_q, hmd_p);
             }
             if (views_ok) {
                 XrPosef head{};
@@ -2274,8 +2372,8 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             HandsRenderParams hands_params{};
             VrInput::GrabState grab_state{};
             g_input.GetGrabState(grab_state);
-            // ArmMode=static (1, default): keep game's own rider hands on bars; ArmMode=free (0): render 1:1 Touch VR hands + IK arms
-            if (!use_cinema && g_cfg.arm_mode == 0) {
+            // ArmMode=static (1, default): keep game's own rider hands on bars; ArmMode=free (0): render 1:1 Touch VR hands + IK arms (first-person only)
+            if (!use_cinema && !g_is_third_person_cam.load() && g_cfg.arm_mode == 0) {
                 hands_params.visible = true;
                 // ArmMode=snap keeps the legacy snap-to-bars behaviour; free lets hands follow the controllers
                 hands_params.snap_to_bars = g_cfg.hands_snap_to_bars && g_cfg.arm_mode == 1;
