@@ -161,8 +161,11 @@ EyePoseState g_rendered_poses[2]{};
 
 // Dual-eye same-frame stereo state (main/render thread)
 std::uintptr_t g_dual_view_ptr = 0;
+std::uintptr_t g_dual_cam_addr = 0;
 float g_dual_clean_cam[12]{};
 float g_dual_orig_proj[16]{};
+float g_dual_eye0_proj_check[4]{};  // P[0], P[2], P[5], P[6] written for Eye 0
+float g_dual_eye0_pos_check[3]{};
 EyePoseState g_dual_views[2]{};
 bool g_dual_ready = false;
 bool g_dual_left_captured = false;
@@ -576,6 +579,17 @@ bool ReadCameraWorldTransform(std::uintptr_t camera_addr, float out[12]) {
     }
     std::memcpy(out, mat.m, sizeof(mat.m));
     return true;
+}
+
+bool WriteCameraWorldTransform(std::uintptr_t camera_addr, const float in[12]) {
+    if (!camera_addr) return false;
+    std::int32_t node = -1;
+    std::uintptr_t transforms = 0;
+    if (!SafeRead(camera_addr + g_offsets.camera_node_index, node) || node < 0) return false;
+    if (!SafeRead(g_node_transforms_static, transforms) || transforms == 0) return false;
+    Matrix34Raw mat{};
+    std::memcpy(mat.m, in, sizeof(mat.m));
+    return SafeWrite(transforms + static_cast<std::uintptr_t>(node) * g_offsets.node_transform_stride, mat);
 }
 
 std::uintptr_t PlayerGraphicsCamera() {
@@ -1027,9 +1041,9 @@ void ComputeRelativePose(const EyePoseState views[2], int eye_or_center, bool is
 
     if (is_third_person) {
         // Third-person chase cameras: use the exact same OpenXR eye-offset vector math as helmet view
-        // scaled to a comfortable chase depth (~0.75x real IPD, matching helmet convergence without
-        // cockpit SeatOffset or excessive parallax) and gentle head translation.
-        constexpr float kChaseIpdScale = 0.75f;
+        // scaled to a comfortable chase depth (~0.65x real IPD, ~4.1 cm separation at ~3.5 m bike distance
+        // for effortless stereo fusion without cockpit SeatOffset) and gentle head translation.
+        constexpr float kChaseIpdScale = 0.65f;
         Vec3 eye_off{0.0f, 0.0f, 0.0f};
         if (eye_or_center >= 0) {
             if (g_cfg.ipd_override > 0.0f) {
@@ -1093,7 +1107,9 @@ void ApplyEyeToViewContext(std::uintptr_t view_addr,
                            const float orig_proj[16],
                            const EyePoseState views[2],
                            int eye,
-                           bool is_third_person) {
+                           bool is_third_person,
+                           float* out_tracked = nullptr,
+                           float* out_proj_check = nullptr) {
     Quat q_rel{};
     Vec3 p_rel{};
     ComputeRelativePose(views, eye, is_third_person, q_rel, p_rel);
@@ -1131,6 +1147,13 @@ void ApplyEyeToViewContext(std::uintptr_t view_addr,
         std::memcpy(reinterpret_cast<void*>(view_addr + g_offsets.view_culling_eye), eye_pos, sizeof(eye_pos));
     }
     g_rebuild_frustum(reinterpret_cast<void*>(view_addr));
+    if (out_tracked) std::memcpy(out_tracked, tracked, sizeof(tracked));
+    if (out_proj_check) {
+        out_proj_check[0] = proj[0];
+        out_proj_check[1] = proj[2];
+        out_proj_check[2] = proj[5];
+        out_proj_check[3] = proj[6];
+    }
 }
 
 std::uint16_t ReadRenderPassPoolCount() {
@@ -1452,7 +1475,9 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
                        && (g_consecutive_scene_frames.load() >= 60);
     const int eye = use_dual ? 0 : static_cast<int>(g_frame_counter & 1u);
 
-    ApplyEyeToViewContext(view_addr, clean, orig_proj, views, eye, is_third_person);
+    float eye0_tracked[12]{};
+    float eye0_pchk[4]{};
+    ApplyEyeToViewContext(view_addr, clean, orig_proj, views, eye, is_third_person, eye0_tracked, eye0_pchk);
 
     g_main_view_rendered_this_frame.store(true);
     {
@@ -1465,8 +1490,13 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
 
     if (use_dual) {
         g_dual_view_ptr = view_addr;
+        g_dual_cam_addr = cam_addr;
         std::memcpy(g_dual_clean_cam, clean, sizeof(clean));
         std::memcpy(g_dual_orig_proj, orig_proj, sizeof(orig_proj));
+        std::memcpy(g_dual_eye0_proj_check, eye0_pchk, sizeof(eye0_pchk));
+        g_dual_eye0_pos_check[0] = eye0_tracked[3];
+        g_dual_eye0_pos_check[1] = eye0_tracked[7];
+        g_dual_eye0_pos_check[2] = eye0_tracked[11];
         g_dual_views[0] = views[0];
         g_dual_views[1] = views[1];
         g_dual_is_third_person = is_third_person;
@@ -1668,7 +1698,42 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     QueryPerformanceFrequency(&qpf);
     QueryPerformanceCounter(&t0);
 
-    // Pass 0: Render Left Eye (ViewContext[0] already set to Eye 0 in InitFromCameraDetour)
+    // Diagnostic: detect if the engine modified ViewContext between InitFromCamera and DeferredRenderLoop::Render
+    // (e.g. a chase-camera dynamic FOV/offset overwrite that would leave Pass 0 on flat projection while Pass 1 used VR).
+    {
+        static bool s_logged_vc_drift = false;
+        if (!s_logged_vc_drift && g_dual_view_ptr) {
+            float cur_p[16]{};
+            float cur_eye[3]{};
+            if (SafeRead(g_dual_view_ptr + g_offsets.view_transform + g_offsets.transform_projection, cur_p)
+                && SafeRead(g_dual_view_ptr + g_offsets.view_eye, cur_eye)) {
+                const float dp = std::fabs(cur_p[0] - g_dual_eye0_proj_check[0])
+                               + std::fabs(cur_p[2] - g_dual_eye0_proj_check[1])
+                               + std::fabs(cur_p[5] - g_dual_eye0_proj_check[2])
+                               + std::fabs(cur_p[6] - g_dual_eye0_proj_check[3]);
+                const float de = std::fabs(cur_eye[0] - g_dual_eye0_pos_check[0])
+                               + std::fabs(cur_eye[1] - g_dual_eye0_pos_check[1])
+                               + std::fabs(cur_eye[2] - g_dual_eye0_pos_check[2]);
+                if (dp > 0.005f || de > 0.005f) {
+                    s_logged_vc_drift = true;
+                    Log::Line("[stereo-diag] WARNING: ViewContext modified before Pass 0 (tp=%d dp=%.4f de=%.4f curP=(%.4f,%.4f,%.4f,%.4f) expP=(%.4f,%.4f,%.4f,%.4f)) -> re-applying Eye 0",
+                              g_dual_is_third_person ? 1 : 0, dp, de,
+                              cur_p[0], cur_p[2], cur_p[5], cur_p[6],
+                              g_dual_eye0_proj_check[0], g_dual_eye0_proj_check[1],
+                              g_dual_eye0_proj_check[2], g_dual_eye0_proj_check[3]);
+                }
+            }
+        }
+    }
+
+    // Pass 0: Always re-apply Eye 0 to ViewContext AND sync the camera node transform symmetrically
+    // with Pass 1 so passes reading ViewContext+0x450 (camera->node) also see exact Eye 0 pose.
+    float saved_cam_node[12]{};
+    const bool has_saved_cam_node = g_dual_cam_addr && ReadCameraWorldTransform(g_dual_cam_addr, saved_cam_node);
+    float eye0_world[12]{};
+    ApplyEyeToViewContext(g_dual_view_ptr, g_dual_clean_cam, g_dual_orig_proj, g_dual_views, 0, g_dual_is_third_person, eye0_world);
+    if (has_saved_cam_node) WriteCameraWorldTransform(g_dual_cam_addr, eye0_world);
+
     t_in_drl_pass = true;
     t_current_eye = 0;
     g_orig_drl_render(render_loop, render_desc);
@@ -1677,6 +1742,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     const bool had_gbuf_eye0 = g_gbuffer_seen_this_frame.exchange(false);
     if (!had_gbuf_eye0 || pool_before_flush < 30) {
         // Video / transition / non-scene frame: skip Pass 1 and stay single-pass (AFR) for this frame.
+        if (has_saved_cam_node) WriteCameraWorldTransform(g_dual_cam_addr, saved_cam_node);
         g_consecutive_scene_frames.store(0);
         g_dual_left_captured = false;
         t_in_drl_pass = false;
@@ -1721,16 +1787,20 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
             Log::Line("[vr] Dual stereo disabled for this session after %d consecutive fallbacks -> permanently using AFR",
                       g_dual_consecutive_failures);
         }
+        if (has_saved_cam_node) WriteCameraWorldTransform(g_dual_cam_addr, saved_cam_node);
         g_dual_left_captured = false;
     } else {
         g_dual_consecutive_failures = 0;
-        // Reconfigure ViewContext[0] in-place for Right Eye (Eye 1) using the SAME frame's camera & OpenXR pose
-        ApplyEyeToViewContext(g_dual_view_ptr, g_dual_clean_cam, g_dual_orig_proj, g_dual_views, 1, g_dual_is_third_person);
+        // Reconfigure ViewContext[0] AND camera node in-place for Right Eye (Eye 1) using the SAME frame's pose
+        float eye1_world[12]{};
+        ApplyEyeToViewContext(g_dual_view_ptr, g_dual_clean_cam, g_dual_orig_proj, g_dual_views, 1, g_dual_is_third_person, eye1_world);
+        if (has_saved_cam_node) WriteCameraWorldTransform(g_dual_cam_addr, eye1_world);
 
         QueryPerformanceCounter(&t2);
         // Pass 1: Render Right Eye into backbuffer (pool starts clean at 0/512; engine flushes normally at EndFrame)
         t_current_eye = 1;
         g_orig_drl_render(render_loop, render_desc);
+        if (has_saved_cam_node) WriteCameraWorldTransform(g_dual_cam_addr, saved_cam_node);
         const std::uint16_t pool_after_eye1 = ReadRenderPassPoolCount();
         g_gbuffer_seen_this_frame.store(false);
         QueryPerformanceCounter(&t3);
@@ -2108,28 +2178,10 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         }
         if (!std::isfinite(bar_tip_x) || !std::isfinite(bar_tip_y) || !std::isfinite(bar_tip_z)) return;
 
-        if (hand == 1) {
-            g_ik_arms.right_bar_tip[finger_idx] = {bar_tip_x, bar_tip_y, bar_tip_z};
-            g_ik_arms.right_bar_tip_valid[finger_idx] = true;
-        }
-
         const float blend = std::clamp(g_ik_arms.free_blend[hand], 0.0f, 1.0f);
         if (blend <= 0.001f) {
-            if (hand == 1 && g_ik_arms.right_twist_active) {
-                const Vec3& piv = g_ik_arms.right_twist_pivot;
-                const float* rt = g_ik_arms.right_twist_rot;
-                const float dx = bar_tip_x - piv.x;
-                const float dy = bar_tip_y - piv.y;
-                const float dz = bar_tip_z - piv.z;
-                const float nx = piv.x + rt[0] * dx + rt[1] * dy + rt[2] * dz;
-                const float ny = piv.y + rt[3] * dx + rt[4] * dy + rt[5] * dz;
-                const float nz = piv.z + rt[6] * dx + rt[7] * dy + rt[8] * dz;
-                SafeWrite(self_addr + 0x80u + 3u * 4u, nx);
-                SafeWrite(self_addr + 0x80u + 7u * 4u, ny);
-                SafeWrite(self_addr + 0x80u + 11u * 4u, nz);
-                const float ik_w = 1.0f;
-                SafeWrite(self_addr + 0xB0u, ik_w);
-            }
+            // While gripping the bar, leave PlayAll's native finger IK targets untouched on BOTH hands
+            // so the right fingers stay wrapped around the grip identically to the left with zero spasm.
             return;
         }
         if (!g_ik_arms.hand_pose_ready[hand]) return;
@@ -2509,7 +2561,8 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
                 g_ik_arms.twist_neutral_q = q_cur_rel;
                 g_ik_arms.twist_has_neutral = true;
             }
-            Quat q_d = QuatNormalize(QuatMul(q_cur_rel, QuatConj(g_ik_arms.twist_neutral_q)));
+            // Controller-local swing-twist around the grip X axis (immune to steering yaw/lean).
+            Quat q_d = QuatNormalize(QuatMul(QuatConj(g_ik_arms.twist_neutral_q), q_cur_rel));
             if (q_d.w < 0.0f) { q_d.x = -q_d.x; q_d.y = -q_d.y; q_d.z = -q_d.z; q_d.w = -q_d.w; }
             const float raw_twist_rad = 2.0f * std::atan2(q_d.x, q_d.w);
             const float twist_deg = std::clamp(raw_twist_rad * 57.2957795f, -15.0f, 75.0f);
@@ -2525,10 +2578,17 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
                 Log::Line("[ik_arms] TwistThrottle: delta=%.1f deg -> twist_thr=%.2f (RT=%.2f)", twist_deg, twist_thr, trig_val);
             }
 
-            // Real-time visible wrist roll around the right handlebar grip axis (capped to physical wrist range).
-            const float target_rad = std::clamp(twist_deg, -10.0f, 48.0f) * 0.0174532925f;
-            const float tw_alpha = 1.0f - std::exp(-dt / 0.018f);
+            // Visible wrist roll shares the 4-degree deadzone and uses a smooth 45 ms low-pass filter
+            // so the right hand stays rock-solid at rest (identical to the left hand) with zero jitter or lag.
+            const float vis_deg = (twist_deg > kTwistDeadzoneDeg)
+                ? std::clamp(twist_deg - kTwistDeadzoneDeg, 0.0f, 36.0f)
+                : 0.0f;
+            const float target_rad = vis_deg * 0.0174532925f;
+            const float tw_alpha = 1.0f - std::exp(-dt / 0.045f);
             g_ik_arms.right_twist_rad += (target_rad - g_ik_arms.right_twist_rad) * tw_alpha;
+            if (vis_deg <= 0.0f && g_ik_arms.right_twist_rad < 0.004f) {
+                g_ik_arms.right_twist_rad = 0.0f;
+            }
 
             // Compute exact world position of the right grip (invert rigid r_inv: p_world = R_inv^T * (p_local - t_inv)).
             const float bx = bar_pos.x - r_inv[3];
@@ -2557,23 +2617,9 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         g_ik_arms.hand_world_valid[hand] = false;
         if (hand == 1) g_ik_arms.right_twist_active = false;
         if (hand == 1 && g_cfg.handlebar_twist_throttle && g_ik_arms.held[1]
-            && std::fabs(g_ik_arms.right_twist_rad) > 0.003f) {
-            // Compute exact handlebar grip long axis from live right pinky - index bar tips
-            // (tracks clip-on sweep, droop, and live steering angle; falls back to +X_cam in rider space).
-            Vec3 ax{c2r[0], c2r[4], c2r[8]};
-            if (g_ik_arms.right_bar_tip_valid[0] && g_ik_arms.right_bar_tip_valid[3]) {
-                const Vec3 gd{
-                    g_ik_arms.right_bar_tip[3].x - g_ik_arms.right_bar_tip[0].x,
-                    g_ik_arms.right_bar_tip[3].y - g_ik_arms.right_bar_tip[0].y,
-                    g_ik_arms.right_bar_tip[3].z - g_ik_arms.right_bar_tip[0].z,
-                };
-                const float gdl = std::sqrt(gd.x * gd.x + gd.y * gd.y + gd.z * gd.z);
-                if (gdl > 0.025f && gdl < 0.18f) {
-                    // Ensure sign aligns with +X_cam (bike right) so +twist rolls back toward rider.
-                    const float dot = gd.x * ax.x + gd.y * ax.y + gd.z * ax.z;
-                    ax = (dot >= 0.0f) ? gd : Vec3{-gd.x, -gd.y, -gd.z};
-                }
-            }
+            && g_ik_arms.right_twist_rad > 0.008f) {
+            // Deterministic handlebar grip axis in rider space (+X_cam = bike right, no feedback from finger IK).
+            const Vec3 ax{c2r[0], c2r[4], c2r[8]};
             const float ax_len = std::sqrt(ax.x * ax.x + ax.y * ax.y + ax.z * ax.z);
             if (ax_len > 1e-4f) {
                 const float ux = ax.x / ax_len, uy = ax.y / ax_len, uz = ax.z / ax_len;
@@ -2585,14 +2631,13 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
                     uy * ux * omc + uz * s_tw, c_tw + uy * uy * omc,      uy * uz * omc - ux * s_tw,
                     uz * ux * omc - uy * s_tw, uz * uy * omc + ux * s_tw, c_tw + uz * uz * omc,
                 };
-                // Pivot around the throttle grip tube centerline inside the curled palm:
-                // Right hand bone axes: -col0 = fwd along palm, -col2 = dorsal up (+palm_down = +col2).
-                const Vec3 bar_fwd{-bar_local[0], -bar_local[4], -bar_local[8]};
-                const Vec3 bar_palm_down{bar_local[2], bar_local[6], bar_local[10]};
+                // Gentle grip-centered pivot 3.5 cm forward of the wrist along bike forward (-c2r col 2)
+                // so the wrist rolls smoothly around the grip tube without ever orbiting off the bar.
+                const Vec3 bike_fwd{-c2r[2], -c2r[6], -c2r[10]};
                 const Vec3 pivot{
-                    bar_pos.x + bar_fwd.x * 0.062f + bar_palm_down.x * 0.018f,
-                    bar_pos.y + bar_fwd.y * 0.062f + bar_palm_down.y * 0.018f,
-                    bar_pos.z + bar_fwd.z * 0.062f + bar_palm_down.z * 0.018f,
+                    bar_pos.x + bike_fwd.x * 0.035f,
+                    bar_pos.y + bike_fwd.y * 0.035f,
+                    bar_pos.z + bike_fwd.z * 0.035f,
                 };
                 float tw_mat[12]{};
                 for (int r = 0; r < 3; ++r) {
@@ -2611,15 +2656,10 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
                 for (int i = 0; i < 12; ++i) {
                     SafeWrite(self_addr + 0x80u + static_cast<std::uintptr_t>(i) * 4u, tw_mat[i]);
                 }
-                const float ik_w = 1.0f;
-                SafeWrite(self_addr + 0xB0u, ik_w);
-                // Store pivot & rotation so IKRightIndex..IKRightPinky roll rigidly around the grip tube too!
-                g_ik_arms.right_twist_pivot = pivot;
-                std::memcpy(g_ik_arms.right_twist_rot, rt, sizeof(rt));
-                g_ik_arms.right_twist_active = true;
+                // Preserve PlayAll's native IK weight (never slam ik_w = 1.0f).
                 if (!g_ik_arms.logged_twist) {
                     g_ik_arms.logged_twist = true;
-                    Log::Line("[ik_arms] Visible right-hand twist throttle active around grip pivot (twist=%.1f deg, axis=(%.2f,%.2f,%.2f))",
+                    Log::Line("[ik_arms] Visible right-hand twist throttle active (smooth grip roll, twist=%.1f deg, axis=(%.2f,%.2f,%.2f))",
                               g_ik_arms.right_twist_rad * 57.2957795f, ux, uy, uz);
                 }
             }

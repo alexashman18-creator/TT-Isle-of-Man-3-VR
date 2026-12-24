@@ -176,9 +176,9 @@ constexpr MenuEntry kAdvEntries[] = {
     {ITEM_AUTO_QUALITY,         "AUTO QUALITY",             "Lowers runtime render scale between rides to hold FPS (never saved)", false},
     {ITEM_TARGET_FPS,           "TARGET FPS",               "Auto uses Virtual Desktop Hz, or lock 72 / 80 / 90", false},
     {ITEM_RENDER_SCALE,         "RENDER SCALE",             "1.00 for sharp 72 Hz; 0.85-0.90 for 90 Hz", false},
-    {ITEM_GAME_AA,              "ANTI-ALIASING (GAME)",     "Game's own AA kept active across resets (FXAA recommended)", false},
-    {ITEM_FXAA,                 "EXTRA EDGE SMOOTH (MOD)",  "Optional 2nd FXAA pass in VR blit. Keep OFF when Game AA is ON", false},
-    {ITEM_SHARPEN,              "CAS SHARPENING",           "Noise-gated sharpening (0.35-0.45 avoids foliage grain)", false},
+    {ITEM_GAME_AA,              "ANTI-ALIASING (GAME)",     "Engine AA: FXAA (clean), TAA or FXAA+TAA (softer foliage)", false},
+    {ITEM_FXAA,                 "EXTRA EDGE SMOOTH (MOD)",  "6-step VR blit AA for jagged foliage/road edges (0.03 ms)", false},
+    {ITEM_SHARPEN,              "CAS SHARPENING",           "Edge-aware foliage-safe CAS (0.20-0.30; turn game sharpen OFF)", false},
     {ITEM_AUTO_SWITCH,          "AUTO CINEMA/VR",           "Switch to flat 2D screen in menus and map automatically", false},
     {ITEM_FPS_OVERLAY,          "FPS / FRAMETIME HUD",      "Show compact corner FPS, CPU ms and GPU ms readout in headset", false},
     {ITEM_ADV_HDR_VIEW,         "-- VIEW & SEAT --",        "", true},
@@ -240,7 +240,7 @@ const char* DisabledReason(int id, const VrConfig& cfg) {
 
 int DetectQualityPreset(const VrConfig& cfg) {
     if (std::fabs(cfg.render_scale - 1.00f) < 0.02f && !cfg.auto_quality && cfg.target_refresh_hz == 72
-        && cfg.game_anti_aliasing == 1 && !cfg.fxaa_enabled && std::fabs(cfg.sharpen_strength - 0.45f) < 0.03f) return 0;
+        && cfg.game_anti_aliasing == 1 && !cfg.fxaa_enabled && std::fabs(cfg.sharpen_strength - 0.25f) < 0.03f) return 0;
     if (std::fabs(cfg.render_scale - 0.90f) < 0.02f && cfg.auto_quality && cfg.target_refresh_hz == 90
         && cfg.game_anti_aliasing == 1 && !cfg.fxaa_enabled && std::fabs(cfg.sharpen_strength - 0.40f) < 0.03f) return 1;
     if (std::fabs(cfg.render_scale - 0.85f) < 0.02f && cfg.auto_quality && cfg.target_refresh_hz == 90
@@ -257,7 +257,7 @@ void ApplyQualityPreset(VrConfig& cfg, int preset) {
     if (preset == 0) {
         cfg.target_refresh_hz = 72;
         cfg.render_scale = 1.00f;
-        cfg.sharpen_strength = 0.45f;
+        cfg.sharpen_strength = 0.25f;
         cfg.auto_quality = false;
     } else if (preset == 1) {
         cfg.target_refresh_hz = 90;

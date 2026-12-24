@@ -46,7 +46,7 @@ constexpr const char* kDefaultVrIni =
     "RenderWidth=0\r\n"
     "RenderHeight=0\r\n"
     "FXAA=0\r\n"
-    "Sharpen=0.45\r\n"
+    "Sharpen=0.25\r\n"
 "GameAntiAliasing=FXAA\r\n"
     "MenuToggleKeyVK=0x77\r\n"
     "RecenterKeyVK=0x79\r\n"
@@ -252,7 +252,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.render_width = std::clamp(ReadIntHexOrDec(L"VR", L"RenderWidth", 0, p), 0, 4096);
     c.render_height = std::clamp(ReadIntHexOrDec(L"VR", L"RenderHeight", 0, p), 0, 4096);
     c.fxaa_enabled = ReadIntHexOrDec(L"VR", L"FXAA", 0, p) != 0;
-    c.sharpen_strength = std::clamp(ReadFloat(L"VR", L"Sharpen", 0.45f, p), 0.0f, 1.0f);
+    c.sharpen_strength = std::clamp(ReadFloat(L"VR", L"Sharpen", 0.25f, p), 0.0f, 1.0f);
     {
         std::string gaa = ReadStr(L"VR", L"GameAntiAliasing", "FXAA", p);
         for (auto& ch : gaa) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));

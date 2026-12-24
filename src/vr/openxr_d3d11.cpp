@@ -146,9 +146,9 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
             bool reached1 = abs(lEnd1) >= gScaled;
             bool reached2 = abs(lEnd2) >= gScaled;
 
-            const float steps[4] = { 1.5, 2.0, 2.0, 4.0 };
+            const float steps[6] = { 1.0, 1.5, 2.0, 2.0, 3.0, 4.0 };
             [unroll]
-            for (int i = 0; i < 4; ++i) {
+            for (int i = 0; i < 6; ++i) {
                 if (!reached1) {
                     uv1 -= off * steps[i];
                     lEnd1 = Luma(SamplePerceptual(uv1)) - lLocalAvg;
@@ -175,7 +175,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
             float lAvg = (1.0 / 12.0) * (2.0 * (lNS + lWE) + lNWSW + lNESE);
             float subpix1 = clamp(abs(lAvg - lM) / lRange, 0.0, 1.0);
             float subpix2 = (-2.0 * subpix1 + 3.0) * subpix1 * subpix1;
-            float subpixOff = subpix2 * subpix2 * 0.65;
+            float subpixOff = subpix2 * subpix2 * 0.72;
             finalOffset = max(finalOffset, subpixOff);
 
             float2 finalUv = uv;
@@ -187,13 +187,33 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     }
 
     if (sharpen > 0.001) {
-        // Noise-gated AMD FidelityFX CAS: sharpens medium-contrast edges while damping
-        // 1px alpha-tested foliage shimmer and low-level compression/streaming grain.
+        // Edge-aware, foliage-safe AMD FidelityFX CAS:
+        //  1) Higher noiseGate avoids sharpening subtle asphalt grain or VD encoder noise.
+        //  2) High-frequency isolated-pixel detector (hf vs directional edge) zeroes sharpening on
+        //     1px alpha-tested foliage/fences and gently clamps sparkling sub-pixel fireflies.
         float3 mn = min(min(min(pN, pS), min(pE, pW)), center);
         float3 mx = max(max(max(pN, pS), max(pE, pW)), center);
         float contrast = max(max(mx.r - mn.r, mx.g - mn.g), mx.b - mn.b);
-        float noiseGate = smoothstep(0.015, 0.055, contrast);
-        float foliageDamp = 1.0 - smoothstep(0.28, 0.65, contrast) * 0.65;
+
+        float lC = Luma(center);
+        float lN2 = Luma(pN);
+        float lS2 = Luma(pS);
+        float lW2 = Luma(pW);
+        float lE2 = Luma(pE);
+        float hf = abs(lC - 0.25 * (lN2 + lS2 + lW2 + lE2));
+        float dirEdge = max(abs(lN2 - lS2), abs(lE2 - lW2));
+        float shimmerRatio = saturate((hf - dirEdge * 0.45) / max(contrast, 0.02));
+
+        // Gently tame 1px foliage/fence fireflies without blurring clean road/kerb edges.
+        if (shimmerRatio > 0.35 && contrast > 0.14) {
+            float3 nbMin = min(min(pN, pS), min(pE, pW));
+            float3 nbMax = max(max(pN, pS), max(pE, pW));
+            float3 clamped = clamp(center, nbMin, nbMax);
+            center = lerp(center, clamped, saturate((shimmerRatio - 0.35) * 0.65));
+        }
+
+        float noiseGate = smoothstep(0.025, 0.075, contrast);
+        float foliageDamp = (1.0 - smoothstep(0.24, 0.58, contrast) * 0.78) * (1.0 - smoothstep(0.18, 0.50, shimmerRatio));
         float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-5))) * noiseGate * foliageDamp;
         float peak = -1.0 / lerp(8.0, 5.0, saturate(sharpen));
         float3 w = amp * peak;
