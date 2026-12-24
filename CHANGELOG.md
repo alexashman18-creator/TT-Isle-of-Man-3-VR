@@ -27,6 +27,15 @@ All notable changes to TT3 VR are listed here.
 - **Analog Finger Curl (`IKLeftIndex..IKRightPinky`)**: hands open by default off the bars; analog Grip curls Middle/Ring/Pinky (and lightly Index) and analog Trigger curls Index, while gripping the bars restores the game's exact lever pose and finger IK weights untouched (~95 ms snap blend, forgiving grab radius).
 - **Auto Arm Calibration Prompt & Removal of Simple VR Boxes**: switching to `IN-GAME TRACKED` (or first launch in that mode without a saved calibration) automatically opens the arm-length calibration prompt; Simple VR Boxes mode and `VrHandsRenderer` drawing path are removed entirely.
 
+## [0.4.3] - 2026-12-24
+
+> **Note:** In-game Tracked Arms is still being refined. Please comment with bugs (attach your `TT3VR.log`, next to `TT3.exe`) and have fun!
+
+### Fixed
+- **Straight wrists in In-game Tracked mode**: the neutral rest pose now uses a straight hand that sits in line with your controller and forearm, instead of the game's bent handlebar grip pose (~40 deg of clip-on wrist bend). Grabbing the bars no longer overwrites your straight calibration rest pose. 1:1 pitch/yaw/roll tracking is unchanged.
+- **Finger alignment**: off the bars, every finger now starts from the game's own hand pose and opens along the hand's natural forward and up directions, with one relaxed, slightly curved rest pose shared by all four fingers. Index, middle, ring and pinky stay in line with no odd splay; gripping closes them together.
+- **Twist throttle stays on the grip**: the visible right-hand twist now rolls around the throttle grip's centreline (along the handlebar's long axis) instead of pivoting at the wrist, so the palm and curled fingers stay wrapped around the bar the way the normal game shows them.
+
 ## [0.4.2] - 2026-12-24
 
 > **Note:** In-game Tracked Arms is still being refined — please comment or open an issue with your `TT3VR.log` if you spot any bugs!

@@ -3575,7 +3575,7 @@ DWORD WINAPI InitThread(LPVOID) {
     g_exe_dir = GetExeDir();
     Log::Open(g_exe_dir + L"\\TT3VR.log");
     InstallCrashDiagnostics(g_exe_dir);
-    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.4.2: Dual-Stereo, 72 Hz Sweet Spot, Free/Static Arms, Animated Hands, Telemetry Haptics) ===");
+    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.4.3: Dual-Stereo, 72 Hz Sweet Spot, Free/Static Arms, Animated Hands, Telemetry Haptics) ===");
 
     g_cfg = LoadOrCreateVrConfig(g_exe_dir + L"\\TT3VR.ini");
     // When AutoSwitchVrMode=1, start in 2D Cinema Quad (VR camera OFF) until riding gameplay loads!
