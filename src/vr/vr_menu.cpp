@@ -167,8 +167,8 @@ constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (1.00) | 90Hz Balanced (0.90) | 90Hz Perf (0.85)", false},
     {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Locks camera 1:1 to bike frame (Off = original camera)", false},
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
-    {ITEM_MAIN_ARMS,        "ARMS",                 "In-Game Rider: real motorcyclist arms on bars | VR Generated: fallback Touch arms", false},
-    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Calibrate arm reach (VR Generated fallback only)", false},
+    {ITEM_MAIN_ARMS,        "ARMS",                 "In-Game Rider: real game arms on bars | Simple VR Boxes: basic fallback Touch hands", false},
+    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Calibrate arm reach (Simple VR Boxes fallback only)", false},
     {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall cockpit and world scale (first-person)", false},
     {ITEM_MAIN_ADVANCED,    "ADVANCED SETTINGS >",  "Display, AA, view/seat, comfort, controls, haptics", false},
     {ITEM_MAIN_RESUME,      "SAVE & RESUME",        "Save settings to TT3VR.ini and close menu", false},
@@ -196,7 +196,7 @@ constexpr MenuEntry kAdvEntries[] = {
     {ITEM_HORIZON_LOCK,         "HORIZON LOCK",             "Counter bike lean roll toward the horizon (0%=natural lean)", false},
     {ITEM_VIGNETTE,             "SPEED VIGNETTE",           "Darkens peripheral edges at speed for motion comfort", false},
     {ITEM_ADV_HDR_CTRL,         "-- CONTROLS & ARMS --",    "", true},
-    {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",          "Steer by gripping virtual bars (VR Generated fallback only)", false},
+    {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",          "Steer by gripping virtual bars (Simple VR Boxes fallback only)", false},
     {ITEM_GRAB_GRIP_MODE,       "GRAB GRIP MODE",           "Hold grip or toggle grip on/off to stay on bars", false},
     {ITEM_GRAB_RADIUS,          "GRAB RADIUS (M)",          "Distance to handlebar grips to grab", false},
     {ITEM_GRAB_STEER_SENS,      "GRAB STEER SENS",          "Handlebar steering sensitivity", false},
@@ -236,25 +236,25 @@ const char* DisabledReason(int id, const VrConfig& cfg) {
     const bool grab_active = generated_arms && cfg.grab_bars;
     switch (id) {
         case ITEM_MAIN_CALIB_ARMS:
-            return generated_arms ? nullptr : "N/A with In-Game Rider arms (only for VR Generated fallback)";
+            return generated_arms ? nullptr : "N/A with In-Game Rider arms (only for Simple VR Boxes fallback)";
         case ITEM_GRAB_BARS:
-            return generated_arms ? nullptr : "N/A with In-Game Rider arms (switch Arms to VR Generated)";
+            return generated_arms ? nullptr : "N/A with In-Game Rider arms (only for Simple VR Boxes fallback)";
         case ITEM_GRAB_GRIP_MODE:
         case ITEM_GRAB_RADIUS:
         case ITEM_GRAB_STEER_SENS:
         case ITEM_GRAB_STEER_RANGE:
         case ITEM_GRAB_TWIST:
         case ITEM_GRAB_REAR_BRAKE:
-            if (!generated_arms) return "N/A with In-Game Rider arms (switch Arms to VR Generated)";
+            if (!generated_arms) return "N/A with In-Game Rider arms (only for Simple VR Boxes fallback)";
             if (!cfg.grab_bars) return "Set by Grab Handlebars: OFF";
             return nullptr;
         case ITEM_TWIST_BRAKE:
-            if (!generated_arms) return "N/A with In-Game Rider arms (switch Arms to VR Generated)";
+            if (!generated_arms) return "N/A with In-Game Rider arms (only for Simple VR Boxes fallback)";
             if (!cfg.grab_bars) return "Set by Grab Handlebars: OFF";
             if (cfg.grab_twist_throttle) return "Unavailable while Grab Twist Throttle is ON";
             return nullptr;
         case ITEM_TWIST_BRAKE_STRENGTH:
-            if (!grab_active) return "N/A: requires Arms = VR Generated + Grab Handlebars ON";
+            if (!grab_active) return "N/A: requires Arms = Simple VR Boxes + Grab Handlebars ON";
             if (cfg.grab_twist_throttle || !cfg.twist_brake) return "Requires Twist Brake ON (and Twist Throttle OFF)";
             return nullptr;
         case ITEM_HANDLEBAR:
@@ -1130,7 +1130,7 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 }
                 break;
             case ITEM_MAIN_ARMS:
-                std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.arm_mode == 0 ? "VR GENERATED" : "IN-GAME RIDER");
+                std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.arm_mode == 0 ? "SIMPLE VR BOXES" : "IN-GAME RIDER");
                 val_col = cfg.arm_mode == 1 ? RGBA(105, 240, 174) : RGBA(255, 213, 79);
                 break;
             case ITEM_MAIN_WORLD_SCALE:
