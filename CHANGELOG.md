@@ -7,6 +7,7 @@ All notable changes to TT3 VR are listed here.
 ## [Unreleased]
 
 ### Added
+- **Realistic Hand Articulation (3-DOF Wrist, Capacitive Thumb Lift & Index Point)**: hooks `IKSimple2BonesSolver::Solve` (RVA `0x00A1A380`) to verify/enforce full 3-DOF Touch wrist rotation and directly articulate the rider's `Thumb1..3` bones from Quest 3 capacitive thumb touch (~60 ms blend: touching thumbstick/A/B/X/Y/thumbrest = curled down, lifted = thumbs-up); adds 3-state index pointing via `/input/trigger/touch` (off = point, touching = slight curl, pulling = full curl). Only active off the bars in `ingame_tracked`; gripping the bars keeps the game's pose 100% authoritative.
 - **ARMS link to steering**: switching ARMS to In-Game Tracked in the VR menu also turns on Lean-to-Turn and Handlebar steering; switching back to In-Game (On Bars) turns both off. This happens once, at the moment of switching, so either setting can still be changed by hand afterwards and is saved.
 - **More responsive handlebar and lean steering**: smaller deadzones, a lower full-lock angle, a gentler curve and a short time-constant filter. New ini keys `LeanRangeDeg`, `LeanCurve` and `LeanSmoothing`; the tuned values are logged at startup.
 

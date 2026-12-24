@@ -209,6 +209,7 @@ inline ResolvedFeatures VerifyOrResolveOffsets(HMODULE exe_mod, OffsetTable& off
     vc("helmet_placement",         offsets.helmet_placement_rva,             "40 53 48 83 EC 20 48 8B D9 FF 15 ?? ?? ?? ?? 85 C0 0F 85 82 00 00 00 48");
     vc("actor_set_world_matrix",   offsets.actor_set_world_matrix_rva,       "48 8B 49 70 E9 ?? ?? ?? ?? CC CC CC CC CC CC CC 48 8B C4 48 89 58 08 48");
     vc("ik_hand_update_target",    offsets.ik_hand_update_target_rva,        "48 89 5C 24 08 57 48 81 EC 90 00 00 00 48 8B 01 48 8B FA 48 8B D9 FF 50 20");
+    vc("ik_solve_2bones",          offsets.ik_solve_2bones_rva,              "48 8B C4 48 89 58 10 48 89 70 18 48 89 78 20 55 48 8D A8 18 FF FF FF 48");
 
     // Resolution & DeviceReset
     vc("get_window_client_size",   offsets.get_window_client_size_rva,       "40 56 57 41 56 48 81 EC 80 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89");

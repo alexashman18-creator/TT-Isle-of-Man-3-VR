@@ -53,6 +53,7 @@ struct OffsetTable {
     std::uint32_t actor_set_world_matrix_rva;
     std::uint32_t rider_helmet_actor;
     std::uint32_t ik_hand_update_target_rva;
+    std::uint32_t ik_solve_2bones_rva;
 
     // PlayAll DX11 VideoDevice resolution & device reset (for native VR per-eye render resolution)
     std::uint32_t get_window_client_size_rva;
@@ -133,6 +134,7 @@ inline constexpr BuildProfile kSteamProfile_20241212 = {
         /* actor_set_world_matrix_rva       */ 0x006587C0u,
         /* rider_helmet_actor               */ 0x1010u,
         /* ik_hand_update_target_rva        */ 0x002BB1F0u,
+        /* ik_solve_2bones_rva              */ 0x00A1A380u,
         /* get_window_client_size_rva       */ 0x00CB6CB0u,
         /* dx11_device_reset_window_rva     */ 0x00CCBA20u,
         /* get_video_device_rva             */ 0x00C6AD30u,

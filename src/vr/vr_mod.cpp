@@ -63,8 +63,10 @@ InitFromCameraFn g_orig_init_from_camera = nullptr;
 SetViewProjectionFn g_set_view_projection = nullptr;
 RebuildFrustumFn g_rebuild_frustum = nullptr;
 using IKHandUpdateTargetFn = void(__fastcall*)(void*, const float*);
+using IKSolve2BonesFn = void(__fastcall*)(void*, void*, void*, const float*, float*, bool, float, const float*);
 HelmetPlacementFn g_orig_helmet_placement = nullptr;
 IKHandUpdateTargetFn g_orig_ik_hand_update_target = nullptr;
+IKSolve2BonesFn g_orig_ik_solve_2bones = nullptr;
 std::atomic<std::uintptr_t> g_local_player_bike{0};
 float g_last_clean_cam[12]{};
 bool g_has_clean_cam = false;
@@ -1940,10 +1942,24 @@ struct NativeIkArmState {
     Vec3 hand_z_ctrl[2]{};
     float hand_grip[2] = {0.0f, 0.0f};
     float hand_trigger[2] = {0.0f, 0.0f};
+    bool hand_thumb_touch[2] = {true, true};
+    bool hand_index_touch[2] = {true, true};
+    float thumb_lift[2] = {0.0f, 0.0f};       // 0 = touching controller (curled down), 1 = lifted (thumbs-up)
+    float index_curl[2] = {0.28f, 0.28f};     // 0 = extended point, 0.28 = resting on trigger, 1 = full pull
     bool hand_pose_ready[2] = {false, false};
+
+    // Latest tracked hand world pose & bone rotation for IKSolve2BonesDetour (wrist 3-DOF check + direct thumb bones).
+    Vec3 hand_world_pos[2]{};
+    Vec3 hand_world_x[2]{};
+    Vec3 hand_world_y[2]{};
+    Vec3 hand_world_z[2]{};
+    float hand_bone_world_r[2][9]{};
+    bool hand_world_valid[2] = {false, false};
 
     bool logged_active[2] = {false, false};
     bool logged_finger = false;
+    bool logged_solve[2] = {false, false};
+    bool logged_thumb[2] = {false, false};
 };
 NativeIkArmState g_ik_arms{};
 bool g_arm_calib_auto_prompted = false;
@@ -2092,10 +2108,12 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
 
         const float grip = std::clamp(g_ik_arms.hand_grip[hand], 0.0f, 1.0f);
         const float trig = std::clamp(g_ik_arms.hand_trigger[hand], 0.0f, 1.0f);
-        const float curl = (finger_idx == 0) ? std::max(trig, grip * 0.45f) : grip;
+        // Index finger: off trigger = extended point (0.0), touching trigger = slight curl (0.28),
+        // pulling trigger = smooth full curl (0.28..1.0). Middle/Ring/Pinky follow analog grip.
+        const float curl = (finger_idx == 0) ? g_ik_arms.index_curl[hand] : grip;
 
         static constexpr float kLat[4]      = { +0.028f, +0.008f, -0.012f, -0.032f };
-        static constexpr float kLenOpen[4]  = {  0.145f,  0.155f,  0.145f,  0.125f };
+        static constexpr float kLenOpen[4]  = {  0.158f,  0.155f,  0.145f,  0.125f };
         static constexpr float kLenCurl[4]  = {  0.068f,  0.065f,  0.062f,  0.058f };
         static constexpr float kPalmCurl[4] = {  0.050f,  0.052f,  0.050f,  0.046f };
 
@@ -2317,16 +2335,57 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
     }
     const float blend = g_ik_arms.free_blend[hand];
 
+    const bool thumb_touch = (hand == 0) ? ctrl.left_thumb_touch : ctrl.right_thumb_touch;
+    const bool index_touch = (hand == 0) ? ctrl.left_index_touch : ctrl.right_index_touch;
     g_ik_arms.hand_x_ctrl[hand] = x_ctrl;
     g_ik_arms.hand_y_ctrl[hand] = y_ctrl;
     g_ik_arms.hand_z_ctrl[hand] = z_ctrl;
     g_ik_arms.hand_grip[hand] = grip_val;
     g_ik_arms.hand_trigger[hand] = trig_val;
+    g_ik_arms.hand_thumb_touch[hand] = thumb_touch;
+    g_ik_arms.hand_index_touch[hand] = index_touch;
+
+    // Smooth thumb lift (~60 ms): touching anything -> 0.0 (down/curled), lifted off -> 1.0 (thumbs-up).
+    const float thumb_target = thumb_touch ? 0.0f : 1.0f;
+    const float thumb_alpha = 1.0f - std::exp(-dt / 0.060f);
+    g_ik_arms.thumb_lift[hand] += (thumb_target - g_ik_arms.thumb_lift[hand]) * thumb_alpha;
+
+    // Smooth index curl (~35 ms): off trigger = 0.0 (point), touching = 0.28, pulling = 0.28..1.0.
+    const float idx_target = (trig_val > 0.04f)
+        ? (0.28f + 0.72f * std::clamp(trig_val, 0.0f, 1.0f))
+        : (index_touch ? 0.28f : 0.0f);
+    const float idx_alpha = 1.0f - std::exp(-dt / 0.035f);
+    g_ik_arms.index_curl[hand] += (idx_target - g_ik_arms.index_curl[hand]) * idx_alpha;
+
+    // Save controller world basis & wrist world pos for IKSolve2BonesDetour (thumb bones + 3-DOF check).
+    const Vec3 wx{ctrl_world[0], ctrl_world[4], ctrl_world[8]};
+    const Vec3 wy{ctrl_world[1], ctrl_world[5], ctrl_world[9]};
+    const Vec3 wz{ctrl_world[2], ctrl_world[6], ctrl_world[10]};
+    g_ik_arms.hand_world_x[hand] = wx;
+    g_ik_arms.hand_world_y[hand] = wy;
+    g_ik_arms.hand_world_z[hand] = wz;
+    g_ik_arms.hand_world_pos[hand] = {
+        ctrl_world[3]  + wz.x * kPalmToWristM,
+        ctrl_world[7]  + wz.y * kPalmToWristM,
+        ctrl_world[11] + wz.z * kPalmToWristM,
+    };
+    {
+        const float* bt_w = g_ik_arms.basis_bt[hand];
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                g_ik_arms.hand_bone_world_r[hand][r * 3 + c] =
+                    ctrl_world[r * 4 + 0] * bt_w[0 * 3 + c]
+                  + ctrl_world[r * 4 + 1] * bt_w[1 * 3 + c]
+                  + ctrl_world[r * 4 + 2] * bt_w[2 * 3 + c];
+            }
+        }
+    }
 
     // While held on the bar (blend <= 0.001), leave the game's normal animated pose 100% untouched.
     if (blend <= 0.001f) {
         g_ik_arms.hand_wrist_pos[hand] = bar_pos;
         g_ik_arms.hand_pose_ready[hand] = false;
+        g_ik_arms.hand_world_valid[hand] = false;
         if (!g_ik_arms.logged_active[hand]) {
             g_ik_arms.logged_active[hand] = true;
             Log::Line("[ik_arms] Native rider IK hook active (%s, bike=0x%llX, dist=%.2fm, held=1)",
@@ -2358,6 +2417,7 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
 
     g_ik_arms.hand_wrist_pos[hand] = out_p;
     g_ik_arms.hand_pose_ready[hand] = true;
+    g_ik_arms.hand_world_valid[hand] = true;
 
     float out_mat[12] = {
         out_r[0], out_r[1], out_r[2], out_p.x,
@@ -2376,6 +2436,222 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
                   name, static_cast<unsigned long long>(local_bike), dist, blend, kPalmToWristM);
     }
 }
+// Helper: read C-string name from a PlayAll::Graphics::GraphNode* (+0x18).
+bool ReadGraphNodeName(std::uintptr_t node, char out_name[64]) {
+    out_name[0] = '\0';
+    if (node < 0x10000u) return false;
+    std::uintptr_t name_ptr = 0;
+    if (!SafeRead(node + 0x18u, name_ptr) || name_ptr < 0x10000u) return false;
+    for (int i = 0; i < 63; ++i) {
+        char ch = 0;
+        if (!SafeRead(name_ptr + static_cast<std::uintptr_t>(i), ch)) return false;
+        out_name[i] = ch;
+        if (ch == '\0') return true;
+    }
+    out_name[63] = '\0';
+    return true;
+}
+
+// Helper: rotate a 3x4 world matrix around a world pivot by quaternion q_rot.
+void RotateWorldMat34AroundPivot(float m[12], const Vec3& pivot, const Quat& q_rot) {
+    float r[9]{};
+    QuatToMat3(q_rot, r);
+    // New rotation = R(q_rot) * R_old
+    float nr[9]{};
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            nr[row * 3 + col] = r[row * 3 + 0] * m[0 * 4 + col]
+                              + r[row * 3 + 1] * m[1 * 4 + col]
+                              + r[row * 3 + 2] * m[2 * 4 + col];
+        }
+    }
+    // New pos = pivot + R(q_rot) * (old_pos - pivot)
+    const Vec3 d{m[3] - pivot.x, m[7] - pivot.y, m[11] - pivot.z};
+    const Vec3 rd = QuatRotate(q_rot, d);
+    m[0] = nr[0]; m[1] = nr[1]; m[2]  = nr[2];  m[3]  = pivot.x + rd.x;
+    m[4] = nr[3]; m[5] = nr[4]; m[6]  = nr[5];  m[7]  = pivot.y + rd.y;
+    m[8] = nr[6]; m[9] = nr[7]; m[10] = nr[8];  m[11] = pivot.z + rd.z;
+}
+
+Quat AxisAngleQuat(const Vec3& axis, float angle_rad) {
+    const float len = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+    if (len < 1e-5f) return {0.0f, 0.0f, 0.0f, 1.0f};
+    const float half = 0.5f * angle_rad;
+    const float s = std::sin(half) / len;
+    return {axis.x * s, axis.y * s, axis.z * s, std::cos(half)};
+}
+
+// Recursively rotate a GraphNode subtree's world matrices around pivot by q_rot.
+void RotateSubtreeWorld(std::uintptr_t node, std::uintptr_t world_arr, const Vec3& pivot, const Quat& q_rot, int depth) {
+    if (node < 0x10000u || depth > 6) return;
+    int32_t idx = -1;
+    if (SafeRead(node + 0x50u, idx) && idx >= 0 && idx < 200000) {
+        const std::uintptr_t mat_addr = world_arr + static_cast<std::uintptr_t>(idx) * 0x30u;
+        float m[12]{};
+        bool ok = true;
+        for (int i = 0; i < 12; ++i) {
+            if (!SafeRead(mat_addr + static_cast<std::uintptr_t>(i) * 4u, m[i]) || !std::isfinite(m[i])) {
+                ok = false; break;
+            }
+        }
+        if (ok) {
+            RotateWorldMat34AroundPivot(m, pivot, q_rot);
+            for (int i = 0; i < 12; ++i) {
+                SafeWrite(mat_addr + static_cast<std::uintptr_t>(i) * 4u, m[i]);
+            }
+        }
+    }
+    std::uintptr_t child = 0;
+    if (SafeRead(node + 0x28u, child)) {
+        int sib_guard = 0;
+        while (child >= 0x10000u && sib_guard++ < 16) {
+            RotateSubtreeWorld(child, world_arr, pivot, q_rot, depth + 1);
+            std::uintptr_t next = 0;
+            if (!SafeRead(child + 0x30u, next)) break;
+            child = next;
+        }
+    }
+}
+
+void __fastcall IKSolve2BonesDetour(void* start, void* mid, void* end,
+                                    const float* target_pos, float* pole_hint,
+                                    bool flag, float weight, const float* end_rotation) {
+    g_orig_ik_solve_2bones(start, mid, end, target_pos, pole_hint, flag, weight, end_rotation);
+
+    if (g_cfg.arm_mode != 2 || !end) return;
+    if (!g_vr_camera_enabled.load() || g_is_third_person_cam.load() || !g_in_helmet_view.load()) return;
+    if (!g_xr.IsSessionRunning() || g_offsets.node_transforms_ptr_rva == 0) return;
+
+    const auto end_addr = reinterpret_cast<std::uintptr_t>(end);
+    char end_name[64]{};
+    if (!ReadGraphNodeName(end_addr, end_name)) return;
+
+    // Match LeftHand / RightHand bone names (case-insensitive substring, excluding finger/thumb sub-bones).
+    int hand = -1;
+    if (std::strstr(end_name, "Hand") || std::strstr(end_name, "hand")) {
+        const bool is_sub = (std::strstr(end_name, "Thumb") || std::strstr(end_name, "Index")
+                          || std::strstr(end_name, "Middle") || std::strstr(end_name, "Ring")
+                          || std::strstr(end_name, "Pinky") || std::strstr(end_name, "Finger"));
+        if (!is_sub) {
+            if (std::strstr(end_name, "Left") || std::strstr(end_name, "left") || end_name[0] == 'L') hand = 0;
+            else if (std::strstr(end_name, "Right") || std::strstr(end_name, "right") || end_name[0] == 'R') hand = 1;
+        }
+    }
+    if (hand < 0) return;
+
+    // Only modify when off the bars (blend > 0.001) and Player 0's hand pose is active.
+    const float blend = std::clamp(g_ik_arms.free_blend[hand], 0.0f, 1.0f);
+    if (blend <= 0.001f || !g_ik_arms.hand_world_valid[hand]) return;
+
+    // Read global world-transform array pointer and verify this GraphNode is Player 0's hand (within 0.25m).
+    std::uintptr_t world_arr = 0;
+    if (!SafeRead(g_game_base + g_offsets.node_transforms_ptr_rva, world_arr) || world_arr < 0x10000u) return;
+
+    int32_t end_idx = -1;
+    if (!SafeRead(end_addr + 0x50u, end_idx) || end_idx < 0 || end_idx >= 200000) return;
+    const std::uintptr_t end_mat_addr = world_arr + static_cast<std::uintptr_t>(end_idx) * 0x30u;
+    float end_m[12]{};
+    for (int i = 0; i < 12; ++i) {
+        if (!SafeRead(end_mat_addr + static_cast<std::uintptr_t>(i) * 4u, end_m[i]) || !std::isfinite(end_m[i])) return;
+    }
+    const Vec3& hp = g_ik_arms.hand_world_pos[hand];
+    const float ddx = end_m[3] - hp.x, ddy = end_m[7] - hp.y, ddz = end_m[11] - hp.z;
+    if (ddx * ddx + ddy * ddy + ddz * ddz > 0.35f * 0.35f) return;
+
+    if (!g_ik_arms.logged_solve[hand]) {
+        g_ik_arms.logged_solve[hand] = true;
+        Log::Line("[ik_arms] IKSimple2BonesSolver::Solve matched %s (hand=%d end_rot=%s weight=%.2f)",
+                  end_name, hand, end_rotation ? "non-null" : "NULL", weight);
+    }
+
+    // If PlayAll's IKPass did not supply end_rotation, enforce our full 3-DOF controller rotation directly!
+    if (!end_rotation && blend > 0.05f) {
+        const float* br = g_ik_arms.hand_bone_world_r[hand];
+        float target_m[12] = {
+            br[0], br[1], br[2], end_m[3],
+            br[3], br[4], br[5], end_m[7],
+            br[6], br[7], br[8], end_m[11],
+        };
+        const Quat q_cur = Mat34ToQuat(end_m);
+        const Quat q_tgt = Mat34ToQuat(target_m);
+        const Quat q_delta = QuatNormalize(QuatMul(QuatSlerp(q_cur, q_tgt, blend), QuatConj(q_cur)));
+        RotateSubtreeWorld(end_addr, world_arr, {end_m[3], end_m[7], end_m[11]}, q_delta, 0);
+    }
+
+    // Direct thumb bone articulation (LeftHandThumb1..3 / RightHandThumb1..3):
+    // Find child bone under end whose name contains "Thumb" (case-insensitive) and lift/extend it
+    // smoothly (~60 ms) when the user lifts their thumb off the Quest 3 Touch controller.
+    const float lift_eff = std::clamp(g_ik_arms.thumb_lift[hand] * blend, 0.0f, 1.0f);
+    std::uintptr_t child = 0;
+    if (!SafeRead(end_addr + 0x28u, child)) return;
+
+    std::uintptr_t thumb1 = 0;
+    int sib_guard = 0;
+    while (child >= 0x10000u && sib_guard++ < 16) {
+        char cname[64]{};
+        if (ReadGraphNodeName(child, cname)) {
+            if (!g_ik_arms.logged_thumb[hand]) {
+                Log::Line("[ik_arms] %s child bone: %s", end_name, cname);
+            }
+            if (std::strstr(cname, "Thumb") || std::strstr(cname, "thumb")) {
+                thumb1 = child;
+            }
+        }
+        std::uintptr_t next = 0;
+        if (!SafeRead(child + 0x30u, next)) break;
+        child = next;
+    }
+    if (!g_ik_arms.logged_thumb[hand]) {
+        g_ik_arms.logged_thumb[hand] = true;
+        Log::Line("[ik_arms] Thumb bone search on %s -> %s", end_name, thumb1 ? "FOUND" : "NOT FOUND");
+    }
+
+    if (thumb1 >= 0x10000u && lift_eff > 0.005f) {
+        // Lift thumb around hand's palm-outward axis (+X for right, -X for left) so thumb pitches UP (+Y_ctrl)
+        // into a natural thumbs-up pose when off the controller, and curls back down when touching.
+        const Vec3& wx = g_ik_arms.hand_world_x[hand];
+        const Vec3& wz = g_ik_arms.hand_world_z[hand];
+        const float side_sgn = (hand == 1) ? 1.0f : -1.0f;
+        // Axis combining back-of-hand & slight forward twist so lifting rotates thumb UP (+Y) and slightly OUT.
+        const Vec3 lift_axis{
+            wx.x * side_sgn * 0.85f + wz.x * (side_sgn * 0.30f),
+            wx.y * side_sgn * 0.85f + wz.y * (side_sgn * 0.30f),
+            wx.z * side_sgn * 0.85f + wz.z * (side_sgn * 0.30f),
+        };
+
+        auto get_node_pos = [&](std::uintptr_t n, Vec3& out_p) -> bool {
+            int32_t idx = -1;
+            if (!SafeRead(n + 0x50u, idx) || idx < 0 || idx >= 200000) return false;
+            const std::uintptr_t ma = world_arr + static_cast<std::uintptr_t>(idx) * 0x30u;
+            return SafeRead(ma + 3u * 4u, out_p.x)
+                && SafeRead(ma + 7u * 4u, out_p.y)
+                && SafeRead(ma + 11u * 4u, out_p.z);
+        };
+
+        // Thumb1 (proximal / metacarpal): +42 deg lift toward thumbs-up
+        Vec3 p1{};
+        if (get_node_pos(thumb1, p1)) {
+            RotateSubtreeWorld(thumb1, world_arr, p1, AxisAngleQuat(lift_axis, lift_eff * 0.73f), 0);
+        }
+        // Thumb2 (intermediate): +26 deg straighten
+        std::uintptr_t thumb2 = 0;
+        if (SafeRead(thumb1 + 0x28u, thumb2) && thumb2 >= 0x10000u) {
+            Vec3 p2{};
+            if (get_node_pos(thumb2, p2)) {
+                RotateSubtreeWorld(thumb2, world_arr, p2, AxisAngleQuat(lift_axis, lift_eff * 0.45f), 0);
+            }
+            // Thumb3 (distal): +16 deg straighten
+            std::uintptr_t thumb3 = 0;
+            if (SafeRead(thumb2 + 0x28u, thumb3) && thumb3 >= 0x10000u) {
+                Vec3 p3{};
+                if (get_node_pos(thumb3, p3)) {
+                    RotateSubtreeWorld(thumb3, world_arr, p3, AxisAngleQuat(lift_axis, lift_eff * 0.28f), 0);
+                }
+            }
+        }
+    }
+}
+
 int __fastcall HelmetPlacementDetour(void* rider) {
     g_last_helmet_tick.store(GetTickCount64());
     const std::uintptr_t rider_addr = reinterpret_cast<std::uintptr_t>(rider);
@@ -3138,6 +3414,10 @@ DWORD WINAPI InitThread(LPVOID) {
     if (g_features.ik_arms_ok) {
         hook(g_offsets.ik_hand_update_target_rva, reinterpret_cast<void*>(&IKHandUpdateTargetDetour),
              reinterpret_cast<void**>(&g_orig_ik_hand_update_target), "IKHand::UpdateTarget");
+        if (g_offsets.ik_solve_2bones_rva != 0) {
+            hook(g_offsets.ik_solve_2bones_rva, reinterpret_cast<void*>(&IKSolve2BonesDetour),
+                 reinterpret_cast<void**>(&g_orig_ik_solve_2bones), "IKSimple2BonesSolver::Solve");
+        }
     }
     if (!hook(g_offsets.deferred_render_gbuffer_rva, reinterpret_cast<void*>(&RenderGBufferDetour),
               reinterpret_cast<void**>(&g_orig_render_gbuffer), "DeferredRenderLoop::RenderGBuffer (scene detect)")) {
