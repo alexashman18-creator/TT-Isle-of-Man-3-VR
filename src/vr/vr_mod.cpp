@@ -1963,12 +1963,14 @@ struct NativeIkArmState {
 
     // Optional right-hand twist throttle (active only when ArmMode=ingame_tracked & HandlebarTwistThrottle=1).
     bool twist_has_neutral = false;
-    float twist_neutral_pitch_deg = 0.0f;
+    Quat twist_neutral_q{0.0f, 0.0f, 0.0f, 1.0f};
     float right_twist_rad = 0.0f;
+    ULONGLONG last_twist_log_tick = 0;
     Vec3 right_bar_world_pos{};
     Vec3 right_bar_axis_world{1.0f, 0.0f, 0.0f};
     bool right_bar_world_valid = false;
     bool logged_twist = false;
+    bool logged_reach[2] = {false, false};
 };
 NativeIkArmState g_ik_arms{};
 bool g_arm_calib_auto_prompted = false;
@@ -2001,67 +2003,46 @@ void DeriveCanonicalHandBasis(int hand, const char* name,
     float c2r[12]{};
     MulMatrix34(r_inv, clean_cam, c2r);
 
-    // R_bar_in_cam = R_c2r^T * R_bar_local (3x3).
-    float bic[9]{};
+    // Exact continuous R_bar_in_cam = R_c2r^T * R_bar_local (3x3, det = +1, already L/R mirrored by PlayAll).
+    float bic_raw[12]{};
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) {
-            bic[r * 3 + c] = c2r[0 * 4 + r] * bar_local[0 * 4 + c]
-                           + c2r[1 * 4 + r] * bar_local[1 * 4 + c]
-                           + c2r[2 * 4 + r] * bar_local[2 * 4 + c];
+            bic_raw[r * 4 + c] = c2r[0 * 4 + r] * bar_local[0 * 4 + c]
+                               + c2r[1 * 4 + r] * bar_local[1 * 4 + c]
+                               + c2r[2 * 4 + r] * bar_local[2 * 4 + c];
         }
     }
+    const Quat q_bar_cam = Mat34ToQuat(bic_raw);
+    float bic[9]{};
+    QuatToMat3(q_bar_cam, bic);
 
-    auto col = [&](int k) -> Vec3 { return {bic[0 * 3 + k], bic[1 * 3 + k], bic[2 * 3 + k]}; };
-    auto dot3 = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
-    auto cross3 = [](const Vec3& a, const Vec3& b) -> Vec3 {
-        return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    // Quest 3 Touch grip pose when holding neutral handlebars pitches ~+38 deg around +X_cam.
+    // Setting B^T = R_ctrl_rest^T * R_bar_in_cam guarantees:
+    //   - Neutral controller grip (R_ctrl == R_ctrl_rest) -> exact in-line handlebar wrist (R_bar_in_cam)
+    //   - Any 3D controller rotation dR in camera space -> exact 1:1 dR * R_bar_in_cam on BOTH L & R hands!
+    constexpr float kRestPitchRad = 38.0f * 0.0174532925f;
+    const float cp = std::cos(kRestPitchRad);
+    const float sp = std::sin(kRestPitchRad);
+    // R_ctrl_rest = R_x(+38 deg), so R_ctrl_rest^T = R_x(-38 deg):
+    const float rt[9] = {
+        1.0f,  0.0f, 0.0f,
+        0.0f,  cp,   sp,
+        0.0f, -sp,   cp,
     };
-    auto unit_axis = [](int idx, float sgn) -> Vec3 {
-        return {idx == 0 ? sgn : 0.0f, idx == 1 ? sgn : 0.0f, idx == 2 ? sgn : 0.0f};
-    };
-
-    const Vec3 d_fwd{0.0f, -0.32f, -0.947f};
-    int idx_fwd = 0;
-    float best_fwd = -1.0f;
-    float sgn_fwd = 1.0f;
-    for (int k = 0; k < 3; ++k) {
-        const float d = dot3(col(k), d_fwd);
-        if (std::fabs(d) > best_fwd) {
-            best_fwd = std::fabs(d);
-            idx_fwd = k;
-            sgn_fwd = (d >= 0.0f) ? 1.0f : -1.0f;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            out_bt[r * 3 + c] = rt[r * 3 + 0] * bic[0 * 3 + c]
+                              + rt[r * 3 + 1] * bic[1 * 3 + c]
+                              + rt[r * 3 + 2] * bic[2 * 3 + c];
         }
     }
-    const Vec3 b_fwd = unit_axis(idx_fwd, sgn_fwd);
 
-    const Vec3 d_back{0.0f, 1.0f, 0.0f};
-    int idx_back = -1;
-    float best_back = -1.0f;
-    float sgn_back = 1.0f;
-    for (int k = 0; k < 3; ++k) {
-        if (k == idx_fwd) continue;
-        const float d = dot3(col(k), d_back);
-        if (std::fabs(d) > best_back) {
-            best_back = std::fabs(d);
-            idx_back = k;
-            sgn_back = (d >= 0.0f) ? 1.0f : -1.0f;
-        }
-    }
-    const Vec3 b_back = unit_axis(idx_back, sgn_back);
-
-    const Vec3 b_right = (hand == 1) ? b_back : Vec3{-b_back.x, -b_back.y, -b_back.z};
-    const Vec3 b_neg_fwd{-b_fwd.x, -b_fwd.y, -b_fwd.z};
-    const Vec3 b_thumb = cross3(b_neg_fwd, b_right);
-
-    out_bt[0] = b_right.x;   out_bt[1] = b_right.y;   out_bt[2] = b_right.z;
-    out_bt[3] = b_thumb.x;   out_bt[4] = b_thumb.y;   out_bt[5] = b_thumb.z;
-    out_bt[6] = b_neg_fwd.x; out_bt[7] = b_neg_fwd.y; out_bt[8] = b_neg_fwd.z;
-
-    const float det = dot3(b_right, cross3(b_thumb, b_neg_fwd));
-    Log::Line("[ik_arms] Fixed bone basis (%s): bar_in_cam c0=(%.2f,%.2f,%.2f) c1=(%.2f,%.2f,%.2f) c2=(%.2f,%.2f,%.2f) -> b_fwd=(%.0f,%.0f,%.0f) b_back=(%.0f,%.0f,%.0f) b_thumb=(%.0f,%.0f,%.0f) det=%.1f",
-              name,
-              bic[0], bic[3], bic[6], bic[1], bic[4], bic[7], bic[2], bic[5], bic[8],
-              b_fwd.x, b_fwd.y, b_fwd.z, b_back.x, b_back.y, b_back.z, b_thumb.x, b_thumb.y, b_thumb.z, det);
+    const float det = out_bt[0] * (out_bt[4] * out_bt[8] - out_bt[5] * out_bt[7])
+                    - out_bt[1] * (out_bt[3] * out_bt[8] - out_bt[5] * out_bt[6])
+                    + out_bt[2] * (out_bt[3] * out_bt[7] - out_bt[4] * out_bt[6]);
+    Log::Line("[ik_arms] Continuous bone basis (%s, hand=%d): bar_in_cam c0=(%.2f,%.2f,%.2f) c1=(%.2f,%.2f,%.2f) c2=(%.2f,%.2f,%.2f) det=%.2f",
+              name, hand,
+              bic[0], bic[3], bic[6], bic[1], bic[4], bic[7], bic[2], bic[5], bic[8], det);
 }
 
 void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_world) {
@@ -2226,13 +2207,33 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         cpose.position.y - head_mid.y,
         cpose.position.z - head_mid.z,
     });
+    // Keep head translation scaled by WorldScale (matching InitFromCameraDetour),
+    // but keep hand_from_head in true 1:1 PlayAll world metres scaled by eff_arm_scale
+    // so low WorldScale values (e.g. 0.40) never crush arm reach into stubby arms!
     const Vec3 p_rel{
-        (rot_head.x + hand_from_head.x * eff_arm_scale) * g_cfg.world_scale + g_cfg.seat_offset_right,
-        (rot_head.y + hand_from_head.y * eff_arm_scale) * g_cfg.world_scale + g_cfg.seat_offset_up,
-        (rot_head.z + hand_from_head.z * eff_arm_scale) * g_cfg.world_scale - g_cfg.seat_offset_forward,
+        rot_head.x * g_cfg.world_scale + hand_from_head.x * eff_arm_scale + g_cfg.seat_offset_right,
+        rot_head.y * g_cfg.world_scale + hand_from_head.y * eff_arm_scale + g_cfg.seat_offset_up,
+        rot_head.z * g_cfg.world_scale + hand_from_head.z * eff_arm_scale - g_cfg.seat_offset_forward,
     };
+    if (!g_ik_arms.logged_reach[hand]) {
+        g_ik_arms.logged_reach[hand] = true;
+        Log::Line("[ik_arms] %s reach mapping: eff_arm_scale=%.2f (ArmLengthScale=%.2f, WorldScale=%.2f unapplied to reach)",
+                  name, eff_arm_scale, g_cfg.arm_length_scale, g_cfg.world_scale);
+    }
     const Quat q_raw{cpose.orientation.x, cpose.orientation.y, cpose.orientation.z, cpose.orientation.w};
-    const Quat q_rel = QuatNormalize(QuatMul(ref_inv_yaw, q_raw));
+    Quat q_rel = QuatNormalize(QuatMul(ref_inv_yaw, q_raw));
+    // Optional per-hand INI Euler fine-tune (pitch, yaw, roll in degrees)
+    const float* rot_off = (hand == 0) ? g_cfg.hand_rot_offset_l : g_cfg.hand_rot_offset_r;
+    if (std::fabs(rot_off[0]) > 1e-3f || std::fabs(rot_off[1]) > 1e-3f || std::fabs(rot_off[2]) > 1e-3f) {
+        const float px = 0.5f * rot_off[0] * 0.0174532925f;
+        const float py = 0.5f * rot_off[1] * 0.0174532925f;
+        const float pz = 0.5f * rot_off[2] * 0.0174532925f;
+        const Quat qx{std::sin(px), 0.0f, 0.0f, std::cos(px)};
+        const Quat qy{0.0f, std::sin(py), 0.0f, std::cos(py)};
+        const Quat qz{0.0f, 0.0f, std::sin(pz), std::cos(pz)};
+        const Quat q_off = QuatNormalize(QuatMul(qy, QuatMul(qx, qz)));
+        q_rel = QuatNormalize(QuatMul(q_rel, q_off));
+    }
 
     float ctrl_world[12]{};
     ComposeCameraPose(clean_cam, q_rel, p_rel, ctrl_world);
@@ -2391,18 +2392,19 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
     }
 
     // Optional right-hand twist throttle (only when ArmMode=ingame_tracked & HandlebarTwistThrottle=1 & gripping bar).
+    // Uses gimbal-lock-free quaternion delta around the bike's right (+X) axis from the exact grab-time pose.
     if (hand == 1) {
         if (g_cfg.handlebar_twist_throttle && g_ik_arms.held[1] && !g_menu.IsOpen()) {
             const Quat q_ctrl{cpose.orientation.x, cpose.orientation.y, cpose.orientation.z, cpose.orientation.w};
-            const Quat q_rel = QuatNormalize(QuatMul(ref_inv_yaw, q_ctrl));
-            const Vec3 fwd_rel = QuatRotate(q_rel, {0.0f, 0.0f, -1.0f});
-            const float horiz = std::sqrt(fwd_rel.x * fwd_rel.x + fwd_rel.z * fwd_rel.z);
-            const float cur_pitch_deg = std::atan2(fwd_rel.y, horiz) * 57.2957795f;
+            const Quat q_cur_rel = QuatNormalize(QuatMul(ref_inv_yaw, q_ctrl));
             if (!g_ik_arms.twist_has_neutral) {
-                g_ik_arms.twist_neutral_pitch_deg = cur_pitch_deg;
+                g_ik_arms.twist_neutral_q = q_cur_rel;
                 g_ik_arms.twist_has_neutral = true;
             }
-            const float twist_deg = std::clamp(cur_pitch_deg - g_ik_arms.twist_neutral_pitch_deg, -15.0f, 75.0f);
+            Quat q_d = QuatNormalize(QuatMul(q_cur_rel, QuatConj(g_ik_arms.twist_neutral_q)));
+            if (q_d.w < 0.0f) { q_d.x = -q_d.x; q_d.y = -q_d.y; q_d.z = -q_d.z; q_d.w = -q_d.w; }
+            const float raw_twist_rad = 2.0f * std::atan2(q_d.x, q_d.w);
+            const float twist_deg = std::clamp(raw_twist_rad * 57.2957795f, -15.0f, 75.0f);
             constexpr float kTwistDeadzoneDeg = 4.0f;
             const float range_deg = std::clamp(g_cfg.handlebar_twist_range_deg, 15.0f, 90.0f);
             float twist_thr = 0.0f;
@@ -2410,6 +2412,10 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
                 twist_thr = std::clamp((twist_deg - kTwistDeadzoneDeg) / std::max(8.0f, range_deg - kTwistDeadzoneDeg), 0.0f, 1.0f);
             }
             g_input.SetTrackedTwistThrottle(twist_thr);
+            if (twist_thr > 0.05f && (now - g_ik_arms.last_twist_log_tick >= 500 || g_ik_arms.last_twist_log_tick == 0)) {
+                g_ik_arms.last_twist_log_tick = now;
+                Log::Line("[ik_arms] TwistThrottle: delta=%.1f deg -> twist_thr=%.2f (RT=%.2f)", twist_deg, twist_thr, trig_val);
+            }
 
             // Real-time visible wrist roll around the right handlebar grip axis (+X_cam = bike right).
             const float target_rad = std::clamp(twist_deg, -12.0f, 65.0f) * 0.0174532925f;
@@ -2581,15 +2587,15 @@ void __fastcall IKSolve2BonesDetour(void* start, void* mid, void* end,
     char end_name[64]{};
     if (!ReadGraphNodeName(end_addr, end_name)) return;
 
-    // Match LeftHand / RightHand bone names (case-insensitive substring, excluding finger/thumb sub-bones).
+    // Match PlayAll hand bone names: SK_Hand_L / SK_Hand_R (as well as LeftHand / RightHand).
     int hand = -1;
     if (std::strstr(end_name, "Hand") || std::strstr(end_name, "hand")) {
         const bool is_sub = (std::strstr(end_name, "Thumb") || std::strstr(end_name, "Index")
                           || std::strstr(end_name, "Middle") || std::strstr(end_name, "Ring")
                           || std::strstr(end_name, "Pinky") || std::strstr(end_name, "Finger"));
         if (!is_sub) {
-            if (std::strstr(end_name, "Left") || std::strstr(end_name, "left") || end_name[0] == 'L') hand = 0;
-            else if (std::strstr(end_name, "Right") || std::strstr(end_name, "right") || end_name[0] == 'R') hand = 1;
+            if (std::strstr(end_name, "_L") || std::strstr(end_name, "Left") || std::strstr(end_name, "left") || end_name[0] == 'L') hand = 0;
+            else if (std::strstr(end_name, "_R") || std::strstr(end_name, "Right") || std::strstr(end_name, "right") || end_name[0] == 'R') hand = 1;
         }
     }
     if (hand < 0) return;
@@ -2653,8 +2659,8 @@ void __fastcall IKSolve2BonesDetour(void* start, void* mid, void* end,
                   end_name, hand, end_rotation ? "non-null" : "NULL", weight);
     }
 
-    // If PlayAll's IKPass did not supply end_rotation, enforce our full 3-DOF controller rotation directly!
-    if (!end_rotation && blend > 0.05f) {
+    // Directly enforce our full 3-DOF controller wrist rotation on SK_Hand_L / SK_Hand_R while off the bars!
+    if (blend > 0.05f) {
         const float* br = g_ik_arms.hand_bone_world_r[hand];
         float target_m[12] = {
             br[0], br[1], br[2], end_m[3],

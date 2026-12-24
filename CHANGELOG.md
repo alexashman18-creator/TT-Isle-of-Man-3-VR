@@ -6,6 +6,13 @@ All notable changes to TT3 VR are listed here.
 
 ## [Unreleased]
 
+### Fixed
+- **Tracked Arms Wrist Orientation, Reach, Grip-Camera & Throttle Fixes**:
+  - Replaced the coarse 90-degree hand-bone axis snap with an exact continuous orthonormal basis (`B^T = R_ctrl_rest^T * R_bar_in_cam`) so neutral Touch grips produce neutral in-line wrists and 3-DOF pitch/yaw/roll follow 1:1 on both hands; added `HandRotOffsetL` / `HandRotOffsetR` (`pitch,yaw,roll` deg) INI tweak keys; fixed `IKSimple2BonesSolver::Solve` bone matching for PlayAll's `SK_Hand_L` / `SK_Hand_R` so 3-DOF wrist tracking, capacitive thumb lift, and visible right-hand throttle wrist flick all run.
+  - Stopped multiplying `hand_from_head` by `WorldScale` (e.g. `0.40`) so low `WorldScale` never shrinks arm reach to 40%, and updated Arm Calibration to map measured real shoulder-to-wrist reach directly onto the ~0.64 m in-game handlebar reach.
+  - Suppressed `MapLeftGrip` (`LB` = Rear Brake) and `MapRightGrip` (`RB` = Change Camera) while riding in `ArmMode=ingame_tracked` with `GrabBars=1` (moving Rear Brake to `GrabRearBrake`, default `X`), fixing gripping switching out of Helmet Cam into no-bike Bumper Cam and fixing Left Grip holding Rear Brake while trying to accelerate.
+  - Upgraded optional Twist Throttle to gimbal-lock-free quaternion roll around the bike's `+X` axis from the grab-time pose, with live `[ik_arms] TwistThrottle` logging.
+
 ### Added
 - **Direct 1:1 Handlebar Yaw Steering**: upgraded handlebar steering (`ComputeHandlebarRollDeg`) to combine real horizontal motorcycle handlebar yaw (pushing left hand forward / pulling right hand back in the XZ plane) with frontal roll, allowing full-lock front-wheel steering alongside lean-to-turn while keeping gripping hands locked to the bike's turning handlebars.
 - **Optional Twist Throttle & Visible Right-Hand Wrist Flick**: added an optional `TWIST THROTTLE` toggle right under `ARMS` in the VR menu (`HandlebarTwistThrottle=0` shipped OFF by default, never auto-enabled by the ARMS link, shown as `N/A` when `ArmMode=ingame`). When enabled in `ArmMode=ingame_tracked` while gripping the right bar, rolling the right wrist back relative to its grab-time neutral angle drives throttle (merged with right trigger so trigger still works) and visibly twists the real gloved right hand and fingers around the handlebar grip axis in real time.

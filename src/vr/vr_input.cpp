@@ -769,12 +769,17 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     pad.bLeftTrigger = FloatToTrigger(lt);
     pad.bRightTrigger = FloatToTrigger(rt);
 
+    // In ArmMode=ingame_tracked with GrabBars=1 while riding, grips exclusively grab the handlebars:
+    // NEVER send MapRightGrip (RB = Change Camera) or MapLeftGrip (LB = Rear Brake) while gripping!
+    const bool grips_for_bars = grab_enabled
+        || ((g_in_cfg.arm_mode == 2) && g_in_cfg.grab_bars && riding && !suppress_game_input && ctrl.active);
+
     uint16_t btns = 0;
-    if (ctrl.btn_a && !(grab_enabled && g_in_cfg.grab_rear_brake == "A")) btns |= g_btn_map.a;
-    if (ctrl.btn_b && !(grab_enabled && g_in_cfg.grab_rear_brake == "B")) btns |= g_btn_map.b;
-    if (ctrl.btn_x && !(grab_enabled && g_in_cfg.grab_rear_brake == "X")) btns |= g_btn_map.x;
-    if (ctrl.btn_y && !(grab_enabled && g_in_cfg.grab_rear_brake == "Y")) btns |= g_btn_map.y;
-    if (grab_enabled) {
+    if (ctrl.btn_a && !(grips_for_bars && g_in_cfg.grab_rear_brake == "A")) btns |= g_btn_map.a;
+    if (ctrl.btn_b && !(grips_for_bars && g_in_cfg.grab_rear_brake == "B")) btns |= g_btn_map.b;
+    if (ctrl.btn_x && !(grips_for_bars && g_in_cfg.grab_rear_brake == "X")) btns |= g_btn_map.x;
+    if (ctrl.btn_y && !(grips_for_bars && g_in_cfg.grab_rear_brake == "Y")) btns |= g_btn_map.y;
+    if (grips_for_bars) {
         // Grips are used for grabbing; rear brake moves to GrabRearBrake (default X)
         const std::string& rb = g_in_cfg.grab_rear_brake;
         bool rb_down = false;
@@ -792,7 +797,7 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     if (ctrl.btn_menu) btns |= g_btn_map.menu;
     const bool stick_chord = ctrl.left_stick_click && ctrl.right_stick_click;
     const bool allow_sticks = !swallow_active && !g_wait_sticks_released && !stick_chord;
-    if (allow_sticks && !(grab_enabled && g_in_cfg.grab_rear_brake == "L3")) {
+    if (allow_sticks && !(grips_for_bars && g_in_cfg.grab_rear_brake == "L3")) {
         if (now_in < g_l3_pulse_until) {
             btns |= g_btn_map.l3;  // Short-click L3 -> Cycle Camera (RB)
         } else if (ctrl.left_stick_click && g_l3_down_since != 0 && (now_in - g_l3_down_since) >= 600) {
@@ -800,7 +805,7 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
             btns |= XINPUT_GAMEPAD_BACK;  // Long-press L3 -> In-Game Map (BACK)
         }
     }
-    if (allow_sticks && ctrl.right_stick_click && !(grab_enabled && g_in_cfg.grab_rear_brake == "R3")) btns |= g_btn_map.r3;
+    if (allow_sticks && ctrl.right_stick_click && !(grips_for_bars && g_in_cfg.grab_rear_brake == "R3")) btns |= g_btn_map.r3;
     if (swallow_active) btns = 0;
     pad.wButtons = btns;
 

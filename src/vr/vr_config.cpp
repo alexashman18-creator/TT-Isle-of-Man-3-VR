@@ -117,6 +117,8 @@ constexpr const char* kDefaultVrIni =
     "ShoulderDrop=0.22\r\n"
     "ShoulderBack=0.08\r\n"
     "ArmLengthScale=1.00\r\n"
+    "HandRotOffsetL=0.0,0.0,0.0\r\n"
+    "HandRotOffsetR=0.0,0.0,0.0\r\n"
     "GrabSteerSensitivity=1.05\r\n"
     "GrabSteerRangeDeg=32.00\r\n"
     "GrabTwistThrottle=0\r\n"
@@ -389,8 +391,20 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"Arms", L"ShoulderDrop", L"0.22", p);
     c.shoulder_back = std::clamp(ReadFloat(L"Arms", L"ShoulderBack", 0.08f, p), -0.10f, 0.30f);
     AppendIfMissing(L"Arms", L"ShoulderBack", L"0.08", p);
-    c.arm_length_scale = std::clamp(ReadFloat(L"Arms", L"ArmLengthScale", 1.0f, p), 0.70f, 1.40f);
+    c.arm_length_scale = std::clamp(ReadFloat(L"Arms", L"ArmLengthScale", 1.0f, p), 0.65f, 1.60f);
     AppendIfMissing(L"Arms", L"ArmLengthScale", L"1.00", p);
+    auto parse_vec3 = [](const std::string& s, float out[3]) {
+        float a = 0.0f, b = 0.0f, d = 0.0f;
+        if (std::sscanf(s.c_str(), "%f , %f , %f", &a, &b, &d) == 3) {
+            out[0] = std::clamp(a, -180.0f, 180.0f);
+            out[1] = std::clamp(b, -180.0f, 180.0f);
+            out[2] = std::clamp(d, -180.0f, 180.0f);
+        }
+    };
+    parse_vec3(ReadStr(L"Arms", L"HandRotOffsetL", "0.0,0.0,0.0", p), c.hand_rot_offset_l);
+    AppendIfMissing(L"Arms", L"HandRotOffsetL", L"0.0,0.0,0.0", p);
+    parse_vec3(ReadStr(L"Arms", L"HandRotOffsetR", "0.0,0.0,0.0", p), c.hand_rot_offset_r);
+    AppendIfMissing(L"Arms", L"HandRotOffsetR", L"0.0,0.0,0.0", p);
     c.grab_steer_sensitivity = std::clamp(ReadFloat(L"Arms", L"GrabSteerSensitivity", 1.05f, p), 0.25f, 3.00f);
     AppendIfMissing(L"Arms", L"GrabSteerSensitivity", L"1.00", p);
     c.grab_steer_range_deg = std::clamp(ReadFloat(L"Arms", L"GrabSteerRangeDeg", 32.0f, p), 10.0f, 90.0f);
@@ -506,6 +520,13 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteFloat(L"Arms", L"ShoulderDrop", c.shoulder_drop, p);
     WriteFloat(L"Arms", L"ShoulderBack", c.shoulder_back, p);
     WriteFloat(L"Arms", L"ArmLengthScale", c.arm_length_scale, p);
+    {
+        wchar_t buf[64]{};
+        std::swprintf(buf, 64, L"%.1f,%.1f,%.1f", c.hand_rot_offset_l[0], c.hand_rot_offset_l[1], c.hand_rot_offset_l[2]);
+        WritePrivateProfileStringW(L"Arms", L"HandRotOffsetL", buf, p);
+        std::swprintf(buf, 64, L"%.1f,%.1f,%.1f", c.hand_rot_offset_r[0], c.hand_rot_offset_r[1], c.hand_rot_offset_r[2]);
+        WritePrivateProfileStringW(L"Arms", L"HandRotOffsetR", buf, p);
+    }
     WriteFloat(L"Arms", L"GrabSteerSensitivity", c.grab_steer_sensitivity, p);
     WriteFloat(L"Arms", L"GrabSteerRangeDeg", c.grab_steer_range_deg, p);
     WriteInt(L"Arms", L"GrabTwistThrottle", c.grab_twist_throttle ? 1 : 0, p);

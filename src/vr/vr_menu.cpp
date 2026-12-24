@@ -445,8 +445,9 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
             return act;
         }
         calib_failed_ = false;
-        // Arm length shoulder->wrist; base model is 0.28 + 0.26 = 0.54 m, split kept at 28:26.
-        cfg.arm_length_scale = std::clamp(std::round(avg / 0.54f * 100.0f) / 100.0f, 0.65f, 1.60f);
+        // Map the player's real shoulder->wrist reach directly onto the in-game rider's ~0.64 m handlebar reach
+        // so outstretched arms always land naturally on the in-game grips without feeling stubby.
+        cfg.arm_length_scale = std::clamp(std::round((0.64f / avg) * 100.0f) / 100.0f, 0.75f, 1.60f);
         const float sep = lat[1] - lat[0];
         if (sep > 0.24f && sep < 0.70f) {
             cfg.shoulder_width = std::clamp(std::round(sep * 100.0f) / 100.0f, 0.26f, 0.50f);

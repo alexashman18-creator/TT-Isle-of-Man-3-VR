@@ -115,7 +115,9 @@ struct VrConfig {
     float shoulder_width = 0.38f;        // Metres between shoulder joints
     float shoulder_drop = 0.22f;         // Metres below the eyes
     float shoulder_back = 0.08f;         // Metres behind the eyes
-    float arm_length_scale = 1.0f;       // Scales upper arm (0.28 m) + forearm (0.26 m)
+    float arm_length_scale = 1.0f;       // Scales arm reach to match real arms to in-game handlebars
+    float hand_rot_offset_l[3] = {0.0f, 0.0f, 0.0f}; // Fine-tune left hand rest rotation (pitch, yaw, roll deg)
+    float hand_rot_offset_r[3] = {0.0f, 0.0f, 0.0f}; // Fine-tune right hand rest rotation (pitch, yaw, roll deg)
     float grab_steer_sensitivity = 1.05f; // Multiplier on grabbed-bar steering output
     float grab_steer_range_deg = 32.0f;  // Degrees of bar turn for full steering lock while grabbing
     bool grab_twist_throttle = false;    // Right hand twist adds throttle while the right hand holds the bar
