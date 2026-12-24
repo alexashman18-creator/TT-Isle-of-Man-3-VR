@@ -790,6 +790,19 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     g_last_brake.store(lt);
 }
 
+void VrInput::TriggerArmHaptic(int hand, float amplitude, uint32_t duration_ms, bool is_ready) {
+    if (hand < 0 || hand > 1 || amplitude <= 0.001f || duration_ms == 0) return;
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    const ULONGLONG until = GetTickCount64() + duration_ms;
+    if (is_ready) {
+        g_ready_until[hand] = until;
+        g_ready_amp[hand] = std::clamp(amplitude, 0.0f, 1.0f);
+    } else {
+        g_tick_until[hand] = until;
+        g_tick_amp[hand] = std::clamp(amplitude, 0.0f, 1.0f);
+    }
+}
+
 void VrInput::GetHapticAmplitudes(float& out_left, float& out_right) const {
     float intensity = 0.0f;
     {

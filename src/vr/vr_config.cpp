@@ -353,7 +353,13 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     {
         std::string am = ReadStr(L"Arms", L"ArmMode", "ingame", p);
         for (auto& ch : am) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        c.arm_mode = (am == "generated" || am == "fallback" || am == "free" || am == "0") ? 0 : 1;
+        if (am == "ingame_tracked" || am == "tracked" || am == "2") {
+            c.arm_mode = 2;
+        } else if (am == "generated" || am == "fallback" || am == "free" || am == "boxes" || am == "0") {
+            c.arm_mode = 0;
+        } else {
+            c.arm_mode = 1;
+        }
         AppendIfMissing(L"Arms", L"ArmMode", L"ingame", p);
     }
     c.hide_rider_arms_extra = ReadIntHexOrDec(L"Arms", L"HideRiderArmsExtra", 0, p) != 0;
@@ -476,7 +482,9 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteInt(L"Hands", L"HandsSnapToBars", c.hands_snap_to_bars ? 1 : 0, p);
 
     WriteInt(L"Arms", L"ArmsVisible", c.arms_visible ? 1 : 0, p);
-    WritePrivateProfileStringW(L"Arms", L"ArmMode", c.arm_mode == 1 ? L"ingame" : L"generated", p);
+    const wchar_t* arm_mode_str = (c.arm_mode == 2) ? L"ingame_tracked"
+                                : (c.arm_mode == 1) ? L"ingame" : L"generated";
+    WritePrivateProfileStringW(L"Arms", L"ArmMode", arm_mode_str, p);
     WriteInt(L"Arms", L"GrabBars", c.grab_bars ? 1 : 0, p);
     WriteFloat(L"Arms", L"GrabRadius", c.grab_radius, p);
     WriteFloat(L"Arms", L"ShoulderWidth", c.shoulder_width, p);

@@ -4,6 +4,13 @@ All notable changes to TT3 VR are listed here.
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Added
+- **In-Game Tracked Rider Arms (`ArmMode=ingame_tracked`)**: hooks TT3's native PlayAll `IKHand::UpdateTarget` (RVA `0x002BB1F0`) to drive the real motorcyclist `arms_only` mesh (gloves and leather sleeves) via the engine's built-in 2-bone IK solver from your Quest 3 Touch controllers in first-person Helmet and Cockpit views (Player 0 only; full body and other riders unaffected).
+- **Real-bar Grip-to-Bars & Finger IK Detach**: when `GrabBars=1`, reaching within `GrabRadius` of the actual 3D handlebar grip triggers the grab-ready haptic pulse and squeezing Grip (Hold or Toggle mode) smoothly blends your gloved hand onto the game's animated bar pose; releasing smoothly detaches both the hand and finger IK weights from the levers.
+- **3-way `ARMS` selector in the VR menu**: `IN-GAME (ON BARS)` (default), `IN-GAME TRACKED`, and `SIMPLE VR BOXES` fallback, with `CALIBRATE ARMS` and `GRAB HANDLEBARS` available for both tracked modes without conflicting with `HandlebarMode`.
+
 ## [0.4.1] - 2026-12-24
 
 ### Fixed

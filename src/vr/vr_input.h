@@ -40,6 +40,9 @@ public:
     // Returns current haptic amplitudes (0..1) scaled by HapticsIntensity for OpenXR.
     void GetHapticAmplitudes(float& out_left, float& out_right) const;
 
+    // Fires a short grab/release or grab-ready haptic pulse on hand (0=left, 1=right).
+    void TriggerArmHaptic(int hand, float amplitude, uint32_t duration_ms, bool is_ready = false);
+
     // Debug/telemetry values
     float LastSteerX() const;
     float LastThrottle() const;

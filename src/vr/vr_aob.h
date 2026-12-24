@@ -22,6 +22,7 @@ struct ResolvedFeatures {
     bool detect_ok = false;
     bool post_cleanup_ok = false;
     bool telemetry_ok = false;
+    bool ik_arms_ok = false;
     int verified_count = 0;
     int relocated_count = 0;
     int failed_count = 0;
@@ -187,7 +188,7 @@ inline ResolvedFeatures VerifyOrResolveOffsets(HMODULE exe_mod, OffsetTable& off
     if (!aob_detail::GetTextSection(exe_mod, text_base, text_rva, text_size)) {
         Log::Line("[aob] WARNING: could not locate .text section in TT3.exe; keeping profile RVAs unverified");
         feat.camera_ok = feat.dual_stereo_ok = feat.helmet_ok = feat.resolution_ok =
-            feat.aa_cvar_ok = feat.detect_ok = feat.post_cleanup_ok = feat.telemetry_ok = true;
+            feat.aa_cvar_ok = feat.detect_ok = feat.post_cleanup_ok = feat.telemetry_ok = feat.ik_arms_ok = true;
         return feat;
     }
 
@@ -204,9 +205,10 @@ inline ResolvedFeatures VerifyOrResolveOffsets(HMODULE exe_mod, OffsetTable& off
     vc("set_view_projection",      offsets.set_view_projection_rva,          "48 89 5C 24 08 57 48 83 EC 20 49 8B F8 48 8B D9 E8 ?? ?? ?? ?? 48 8B D7");
     vc("rebuild_frustum",          offsets.rebuild_frustum_rva,              "40 53 48 83 EC 40 F3 0F 10 81 40 04 00 00 48 8B D9 F3 0F 10 89 44 04 00");
 
-    // Helmet carry
+    // Helmet carry & native rider arm IK
     vc("helmet_placement",         offsets.helmet_placement_rva,             "40 53 48 83 EC 20 48 8B D9 FF 15 ?? ?? ?? ?? 85 C0 0F 85 82 00 00 00 48");
     vc("actor_set_world_matrix",   offsets.actor_set_world_matrix_rva,       "48 8B 49 70 E9 ?? ?? ?? ?? CC CC CC CC CC CC CC 48 8B C4 48 89 58 08 48");
+    vc("ik_hand_update_target",    offsets.ik_hand_update_target_rva,        "48 89 5C 24 08 57 48 81 EC 90 00 00 00 48 8B 01 48 8B FA 48 8B D9 FF 50 20");
 
     // Resolution & DeviceReset
     vc("get_window_client_size",   offsets.get_window_client_size_rva,       "40 56 57 41 56 48 81 EC 80 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89");
@@ -256,13 +258,14 @@ inline ResolvedFeatures VerifyOrResolveOffsets(HMODULE exe_mod, OffsetTable& off
                             && offsets.playall_game_engine_ptr_rva);
     feat.post_cleanup_ok = (offsets.render_motion_blur_rva || offsets.render_taa_rva);
     feat.telemetry_ok    = (offsets.ktu_get_player_rva && offsets.actor_get_world_matrix_rva);
+    feat.ik_arms_ok      = (offsets.ik_hand_update_target_rva != 0);
 
     Log::Line("[aob] Offset verification complete: verified=%d relocated=%d failed=%d "
-              "(cam=%d dual=%d helmet=%d res=%d aa=%d detect=%d post=%d telem=%d)",
+              "(cam=%d dual=%d helmet=%d res=%d aa=%d detect=%d post=%d telem=%d ik=%d)",
               feat.verified_count, feat.relocated_count, feat.failed_count,
               feat.camera_ok ? 1 : 0, feat.dual_stereo_ok ? 1 : 0, feat.helmet_ok ? 1 : 0,
               feat.resolution_ok ? 1 : 0, feat.aa_cvar_ok ? 1 : 0, feat.detect_ok ? 1 : 0,
-              feat.post_cleanup_ok ? 1 : 0, feat.telemetry_ok ? 1 : 0);
+              feat.post_cleanup_ok ? 1 : 0, feat.telemetry_ok ? 1 : 0, feat.ik_arms_ok ? 1 : 0);
     return feat;
 }
 

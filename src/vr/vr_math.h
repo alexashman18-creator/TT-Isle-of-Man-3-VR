@@ -80,6 +80,86 @@ inline void QuatToMat3(const Quat& q_in, float m[9]) {
     m[8] = 1.0f - 2.0f * (xx + yy);
 }
 
+// Multiply two row-major 3x4 affine matrices: out = a * b.
+inline void MulMatrix34(const float a[12], const float b[12], float out[12]) {
+    float tmp[12];
+    for (int r = 0; r < 3; ++r) {
+        const float a0 = a[r * 4 + 0];
+        const float a1 = a[r * 4 + 1];
+        const float a2 = a[r * 4 + 2];
+        for (int c = 0; c < 3; ++c) {
+            tmp[r * 4 + c] = a0 * b[0 * 4 + c] + a1 * b[1 * 4 + c] + a2 * b[2 * 4 + c];
+        }
+        tmp[r * 4 + 3] = a0 * b[3] + a1 * b[7] + a2 * b[11] + a[r * 4 + 3];
+    }
+    std::memcpy(out, tmp, sizeof(tmp));
+}
+
+// Extract unit quaternion from the 3x3 rotation block of a row-major 3x4 matrix.
+inline Quat Mat34ToQuat(const float m[12]) {
+    const float m00 = m[0], m01 = m[1], m02 = m[2];
+    const float m10 = m[4], m11 = m[5], m12 = m[6];
+    const float m20 = m[8], m21 = m[9], m22 = m[10];
+    const float tr = m00 + m11 + m22;
+    Quat q{};
+    if (tr > 0.0f) {
+        const float s = std::sqrt(tr + 1.0f) * 2.0f;
+        q.w = 0.25f * s;
+        q.x = (m21 - m12) / s;
+        q.y = (m02 - m20) / s;
+        q.z = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        q.w = (m21 - m12) / s;
+        q.x = 0.25f * s;
+        q.y = (m01 + m10) / s;
+        q.z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        q.w = (m02 - m20) / s;
+        q.x = (m01 + m10) / s;
+        q.y = 0.25f * s;
+        q.z = (m12 + m21) / s;
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        q.w = (m10 - m01) / s;
+        q.x = (m02 + m20) / s;
+        q.y = (m12 + m21) / s;
+        q.z = 0.25f * s;
+    }
+    return QuatNormalize(q);
+}
+
+// Shortest-arc spherical linear interpolation between unit quaternions.
+inline Quat QuatSlerp(const Quat& a_in, const Quat& b_in, float t) {
+    const float u = std::clamp(t, 0.0f, 1.0f);
+    Quat a = QuatNormalize(a_in);
+    Quat b = QuatNormalize(b_in);
+    float dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    if (dot < 0.0f) {
+        dot = -dot;
+        b = {-b.x, -b.y, -b.z, -b.w};
+    }
+    if (dot > 0.9995f) {
+        return QuatNormalize({
+            a.x + (b.x - a.x) * u,
+            a.y + (b.y - a.y) * u,
+            a.z + (b.z - a.z) * u,
+            a.w + (b.w - a.w) * u,
+        });
+    }
+    const float theta0 = std::acos(std::clamp(dot, -1.0f, 1.0f));
+    const float sin0 = std::sin(theta0);
+    const float s0 = std::sin((1.0f - u) * theta0) / sin0;
+    const float s1 = std::sin(u * theta0) / sin0;
+    return QuatNormalize({
+        a.x * s0 + b.x * s1,
+        a.y * s0 + b.y * s1,
+        a.z * s0 + b.z * s1,
+        a.w * s0 + b.w * s1,
+    });
+}
+
 // Compose M_out = M_clean * [R(q_rel) | p_rel] where M is row-major 3x4.
 inline void ComposeCameraPose(const float clean[12], const Quat& q_rel, const Vec3& p_rel, float out[12]) {
     float r_rel[9];

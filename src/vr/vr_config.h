@@ -104,7 +104,7 @@ struct VrConfig {
 
     // [Arms] Visible arms, free/snap arm mode and grabbable handlebars (detachable arms)
     bool arms_visible = false;            // Draw forearm + upper arm (two-bone IK) from shoulders to hands
-    int arm_mode = 1;                    // 1 = ingame (game's real motorcyclist arms on bars, default), 0 = generated (fallback Touch VR arms)
+    int arm_mode = 1;                    // 1 = ingame (real game arms on bars, default), 2 = ingame_tracked (real game arms following Touch controllers), 0 = generated (simple VR boxes fallback)
     bool hide_rider_arms_extra = false;  // Also hide secondary rider+0xff8 mesh in first-person while ArmMode=generated
     bool arm_length_calibrated = false;  // 1 = manual "Calibrate arms" done; auto hand-span scaling is skipped
     bool grab_bars = false;              // Squeeze grip near a virtual grip to hold the bars; both hands held = hand steering
