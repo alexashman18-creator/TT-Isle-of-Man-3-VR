@@ -68,6 +68,9 @@ public:
     };
     bool GetGrabState(GrabState& out) const;
 
+    // Sets live right-wrist twist throttle [0..1] from ArmMode=ingame_tracked (merged with RT).
+    void SetTrackedTwistThrottle(float throttle_01);
+
 private:
     static uint16_t ParseButtonMask(const std::string& name);
 };

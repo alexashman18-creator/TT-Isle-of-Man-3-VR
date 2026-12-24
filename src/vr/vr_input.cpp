@@ -81,6 +81,7 @@ std::atomic<float> g_last_steer_x{0.0f};
 std::atomic<float> g_last_throttle{0.0f};
 std::atomic<float> g_last_brake{0.0f};
 std::atomic<float> g_last_bar_roll_rad{0.0f};
+std::atomic<float> g_tracked_twist_throttle{0.0f};
 bool g_has_bar_center = false;
 XrVector3f g_bar_center{};
 XrQuaternionf g_bar_yaw_q{0.0f, 0.0f, 0.0f, 1.0f};
@@ -142,9 +143,14 @@ float ComputeHandlebarRollDeg(const XrPosef& left_p, const XrPosef& right_p, con
         right_p.position.z - left_p.position.z,
     };
     const Vec3 d = QuatRotate(ref_inv_yaw, diff_world);
-    // Project hand-to-hand vector into bike's frontal plane (XY, roll):
-    // Neutral bar points along +X; rolling right lowers right hand (-Y), so -d.y > 0 -> steer right (+).
-    return std::atan2(-d.y, std::max(0.05f, d.x)) * kRadToDeg;
+    const float span_x = std::max(0.05f, d.x);
+    // Real motorcycle handlebar steering combines:
+    // 1. Horizontal bar YAW (XZ plane): pushing left hand forward (-Z) and pulling right hand back (+Z)
+    //    gives d.z > 0 -> steer right (+), 1:1 with turning real front-fork handlebars.
+    // 2. Frontal bar ROLL (XY plane): tilting right lowers right hand (-Y), so -d.y > 0 -> steer right (+).
+    const float yaw_deg  = std::atan2(d.z, span_x) * kRadToDeg;
+    const float roll_deg = std::atan2(-d.y, span_x) * kRadToDeg;
+    return yaw_deg + 0.55f * roll_deg;
 }
 
 
@@ -731,15 +737,14 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
         g_bar_filtered = time_filter(g_bar_filtered, raw_bar, g_in_cfg.handlebar_smoothing, steer_dt);
         bar_out = g_bar_filtered;
         if (std::fabs(bar_out) > 0.0005f) immersive_active = true;
-        if (g_in_cfg.handlebar_twist_throttle) {
-            const float twist_deg = ComputeRightHandPitchDeg(ctrl.right_grip_pose, ref_inv_yaw)
-                                  - (g_bar_calibrated ? g_bar_ref_twist_deg : 0.0f);
-            constexpr float kTwistDz = 5.0f;
-            if (twist_deg > kTwistDz) {
-                const float denom = std::max(10.0f, g_in_cfg.handlebar_twist_range_deg - kTwistDz);
-                const float twist_val = std::clamp((twist_deg - kTwistDz) / denom, 0.0f, 1.0f);
-                rt = std::max(rt, twist_val);
-            }
+    }
+
+    // Optional Twist Throttle: ONLY active when ArmMode=ingame_tracked (2) and HandlebarTwistThrottle=1.
+    // Driven relative to the right wrist roll captured when gripping the bar; merges with right trigger.
+    if (g_in_cfg.arm_mode == 2 && g_in_cfg.handlebar_twist_throttle) {
+        const float twist_val = g_tracked_twist_throttle.load();
+        if (twist_val > 0.001f) {
+            rt = std::max(rt, std::clamp(twist_val, 0.0f, 1.0f));
         }
     }
 
@@ -873,6 +878,10 @@ void VrInput::SetHeadPose(const XrPosef& head, bool valid) {
     std::lock_guard<std::mutex> lk(g_input_mutex);
     g_head_pose = head;
     g_head_pose_valid = valid;
+}
+
+void VrInput::SetTrackedTwistThrottle(float throttle_01) {
+    g_tracked_twist_throttle.store(std::clamp(throttle_01, 0.0f, 1.0f));
 }
 
 bool VrInput::GetGrabState(GrabState& out) const {

@@ -1960,6 +1960,15 @@ struct NativeIkArmState {
     bool logged_finger = false;
     bool logged_solve[2] = {false, false};
     bool logged_thumb[2] = {false, false};
+
+    // Optional right-hand twist throttle (active only when ArmMode=ingame_tracked & HandlebarTwistThrottle=1).
+    bool twist_has_neutral = false;
+    float twist_neutral_pitch_deg = 0.0f;
+    float right_twist_rad = 0.0f;
+    Vec3 right_bar_world_pos{};
+    Vec3 right_bar_axis_world{1.0f, 0.0f, 0.0f};
+    bool right_bar_world_valid = false;
+    bool logged_twist = false;
 };
 NativeIkArmState g_ik_arms{};
 bool g_arm_calib_auto_prompted = false;
@@ -2381,7 +2390,53 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         }
     }
 
-    // While held on the bar (blend <= 0.001), leave the game's normal animated pose 100% untouched.
+    // Optional right-hand twist throttle (only when ArmMode=ingame_tracked & HandlebarTwistThrottle=1 & gripping bar).
+    if (hand == 1) {
+        if (g_cfg.handlebar_twist_throttle && g_ik_arms.held[1] && !g_menu.IsOpen()) {
+            const Quat q_ctrl{cpose.orientation.x, cpose.orientation.y, cpose.orientation.z, cpose.orientation.w};
+            const Quat q_rel = QuatNormalize(QuatMul(ref_inv_yaw, q_ctrl));
+            const Vec3 fwd_rel = QuatRotate(q_rel, {0.0f, 0.0f, -1.0f});
+            const float horiz = std::sqrt(fwd_rel.x * fwd_rel.x + fwd_rel.z * fwd_rel.z);
+            const float cur_pitch_deg = std::atan2(fwd_rel.y, horiz) * 57.2957795f;
+            if (!g_ik_arms.twist_has_neutral) {
+                g_ik_arms.twist_neutral_pitch_deg = cur_pitch_deg;
+                g_ik_arms.twist_has_neutral = true;
+            }
+            const float twist_deg = std::clamp(cur_pitch_deg - g_ik_arms.twist_neutral_pitch_deg, -15.0f, 75.0f);
+            constexpr float kTwistDeadzoneDeg = 4.0f;
+            const float range_deg = std::clamp(g_cfg.handlebar_twist_range_deg, 15.0f, 90.0f);
+            float twist_thr = 0.0f;
+            if (twist_deg > kTwistDeadzoneDeg) {
+                twist_thr = std::clamp((twist_deg - kTwistDeadzoneDeg) / std::max(8.0f, range_deg - kTwistDeadzoneDeg), 0.0f, 1.0f);
+            }
+            g_input.SetTrackedTwistThrottle(twist_thr);
+
+            // Real-time visible wrist roll around the right handlebar grip axis (+X_cam = bike right).
+            const float target_rad = std::clamp(twist_deg, -12.0f, 65.0f) * 0.0174532925f;
+            const float tw_alpha = 1.0f - std::exp(-dt / 0.018f);
+            g_ik_arms.right_twist_rad += (target_rad - g_ik_arms.right_twist_rad) * tw_alpha;
+
+            // Compute exact world position of the right grip (invert rigid r_inv: p_world = R_inv^T * (p_local - t_inv)).
+            const float bx = bar_pos.x - r_inv[3];
+            const float by = bar_pos.y - r_inv[7];
+            const float bz = bar_pos.z - r_inv[11];
+            g_ik_arms.right_bar_world_pos = {
+                r_inv[0] * bx + r_inv[4] * by + r_inv[8]  * bz,
+                r_inv[1] * bx + r_inv[5] * by + r_inv[9]  * bz,
+                r_inv[2] * bx + r_inv[6] * by + r_inv[10] * bz,
+            };
+            g_ik_arms.right_bar_axis_world = {clean_cam[0], clean_cam[4], clean_cam[8]};
+            g_ik_arms.right_bar_world_valid = true;
+        } else {
+            g_ik_arms.twist_has_neutral = false;
+            g_ik_arms.right_twist_rad = 0.0f;
+            g_ik_arms.right_bar_world_valid = false;
+            g_input.SetTrackedTwistThrottle(0.0f);
+        }
+    }
+
+    // While held on the bar (blend <= 0.001), leave the game's normal animated pose 100% untouched
+    // (except optional visible right-hand throttle wrist flick applied in IKSolve2BonesDetour).
     if (blend <= 0.001f) {
         g_ik_arms.hand_wrist_pos[hand] = bar_pos;
         g_ik_arms.hand_pose_ready[hand] = false;
@@ -2539,8 +2594,42 @@ void __fastcall IKSolve2BonesDetour(void* start, void* mid, void* end,
     }
     if (hand < 0) return;
 
-    // Only modify when off the bars (blend > 0.001) and Player 0's hand pose is active.
     const float blend = std::clamp(g_ik_arms.free_blend[hand], 0.0f, 1.0f);
+
+    // Optional real-time visible right-hand throttle wrist flick while gripping the bar.
+    if (hand == 1 && g_cfg.handlebar_twist_throttle && g_ik_arms.held[1] && blend <= 0.05f
+        && g_ik_arms.right_bar_world_valid && std::fabs(g_ik_arms.right_twist_rad) > 0.005f) {
+        std::uintptr_t world_arr = 0;
+        if (SafeRead(g_game_base + g_offsets.node_transforms_ptr_rva, world_arr) && world_arr >= 0x10000u) {
+            int32_t end_idx = -1;
+            if (SafeRead(end_addr + 0x50u, end_idx) && end_idx >= 0 && end_idx < 200000) {
+                const std::uintptr_t end_mat_addr = world_arr + static_cast<std::uintptr_t>(end_idx) * 0x30u;
+                float em[12]{};
+                bool ok = true;
+                for (int i = 0; i < 12; ++i) {
+                    if (!SafeRead(end_mat_addr + static_cast<std::uintptr_t>(i) * 4u, em[i]) || !std::isfinite(em[i])) {
+                        ok = false; break;
+                    }
+                }
+                if (ok) {
+                    const Vec3& bp = g_ik_arms.right_bar_world_pos;
+                    const float bdx = em[3] - bp.x, bdy = em[7] - bp.y, bdz = em[11] - bp.z;
+                    if (bdx * bdx + bdy * bdy + bdz * bdz <= 0.35f * 0.35f) {
+                        const Quat q_twist = AxisAngleQuat(g_ik_arms.right_bar_axis_world, g_ik_arms.right_twist_rad);
+                        RotateSubtreeWorld(end_addr, world_arr, {em[3], em[7], em[11]}, q_twist, 0);
+                        if (!g_ik_arms.logged_twist) {
+                            g_ik_arms.logged_twist = true;
+                            Log::Line("[ik_arms] Visible right-hand twist throttle active on %s (twist=%.1f deg)",
+                                      end_name, g_ik_arms.right_twist_rad * 57.2957795f);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // Only modify free-hand 3-DOF rotation and thumb lift when off the bars (blend > 0.001).
     if (blend <= 0.001f || !g_ik_arms.hand_world_valid[hand]) return;
 
     // Read global world-transform array pointer and verify this GraphNode is Player 0's hand (within 0.25m).

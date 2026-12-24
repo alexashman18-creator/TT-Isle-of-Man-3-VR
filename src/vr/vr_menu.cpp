@@ -100,6 +100,7 @@ enum MenuItemId {
     ITEM_MAIN_BIKE_SMOOTH,
     ITEM_MAIN_CAM_SMOOTH,
     ITEM_MAIN_ARMS,
+    ITEM_MAIN_TWIST_THROTTLE,
     ITEM_MAIN_CALIB_ARMS,
     ITEM_MAIN_WORLD_SCALE,
     ITEM_MAIN_ADVANCED,
@@ -161,8 +162,9 @@ constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (1.00) | 90Hz Balanced (0.90) | 90Hz Perf (0.85)", false},
     {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Locks camera 1:1 to bike frame (Off = original camera)", false},
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
-    {ITEM_MAIN_ARMS,        "ARMS",                 "Tracked also turns on Lean/Handlebar steering; back to on-bars turns both off", false},
-    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Measure arm length & shoulder width for In-Game Tracked arms", false},
+    {ITEM_MAIN_ARMS,           "ARMS",           "Tracked also turns on Lean/Handlebar steering; back to on-bars turns both off", false},
+    {ITEM_MAIN_TWIST_THROTTLE, "TWIST THROTTLE", "Optional: twist right wrist back on bar to accelerate (In-Game Tracked only)", false},
+    {ITEM_MAIN_CALIB_ARMS,     "CALIBRATE ARMS", "Measure arm length & shoulder width for In-Game Tracked arms", false},
     {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall cockpit and world scale (first-person)", false},
     {ITEM_MAIN_ADVANCED,    "ADVANCED SETTINGS >",  "Display, AA, view/seat, comfort, controls, haptics", false},
     {ITEM_MAIN_RESUME,      "SAVE & RESUME",        "Save settings to TT3VR.ini and close menu", false},
@@ -549,6 +551,13 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                           cfg.grab_bars ? 1 : 0,
                           cfg.arm_mode == 2 ? "ingame_tracked" : "ingame");
                 changed = true;
+                break;
+            case ITEM_MAIN_TWIST_THROTTLE:
+                if (cfg.arm_mode == 2) {
+                    cfg.handlebar_twist_throttle = !cfg.handlebar_twist_throttle;
+                    Log::Line("[menu] TwistThrottle -> %s", cfg.handlebar_twist_throttle ? "ON" : "OFF");
+                    changed = true;
+                }
                 break;
             case ITEM_MAIN_CALIB_ARMS:
                 if (press_a && cfg.arm_mode == 2) {
@@ -1085,6 +1094,15 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 val_col = cfg.camera_smoothing > 0 ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
                 break;
             }
+            case ITEM_MAIN_TWIST_THROTTLE:
+                if (cfg.arm_mode != 2) {
+                    std::snprintf(valbuf, sizeof(valbuf), "N/A");
+                    val_col = RGBA(110, 122, 140);
+                } else {
+                    std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.handlebar_twist_throttle ? "ON" : "OFF");
+                    val_col = cfg.handlebar_twist_throttle ? RGBA(105, 240, 174) : RGBA(180, 190, 205);
+                }
+                break;
             case ITEM_MAIN_CALIB_ARMS:
                 if (cfg.arm_mode != 2) {
                     std::snprintf(valbuf, sizeof(valbuf), "N/A");
