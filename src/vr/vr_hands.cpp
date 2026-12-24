@@ -670,7 +670,15 @@ void VrHandsRenderer::RenderToEye(ID3D11RenderTargetView* eye_rtv,
     context_->IASetIndexBuffer(ib_, DXGI_FORMAT_R16_UINT, 0);
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context_->VSSetShader(vs_, nullptr, 0);
+    context_->GSSetShader(nullptr, nullptr, 0);
+    context_->HSSetShader(nullptr, nullptr, 0);
+    context_->DSSetShader(nullptr, nullptr, 0);
     context_->PSSetShader(ps_, nullptr, 0);
+    static bool s_logged_draw = false;
+    if (!s_logged_draw) {
+        s_logged_draw = true;
+        Log::Line("[hands] First 3D free-arms draw (L=%d R=%d arms=%d)", valid[0] ? 1 : 0, valid[1] ? 1 : 0, params.arms_visible ? 1 : 0);
+    }
     context_->VSSetConstantBuffers(0, 1, &cb_);
     context_->PSSetConstantBuffers(0, 1, &cb_);
 

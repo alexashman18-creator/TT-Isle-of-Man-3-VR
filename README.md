@@ -7,6 +7,9 @@ TT3 VR (`TT3VR.asi`) is an open-source, native DirectX 11 + OpenXR VR mod for **
 ## Features
 
 - **Native stereo VR**: per-eye asymmetric OpenXR projection, 6DOF head rotation and position, and a helmet shell that moves with your head so it doesn't clip into view.
+- **Recommended target**: **72 Hz in Virtual Desktop** — locks 72 FPS at 100% native resolution (`RenderScale=1.00`, `Foveated=off`, `StereoMode=dual`, Helmet View recommended).
+- **Two arm modes**: **Static** (default: game hands on handlebars, pure gamepad) or **Free movement** (1:1 Touch controller hands & IK arms, grab the bars to steer).
+- **L3 quick controls**: Short-click L3 cycles camera view; hold L3 opens the in-game Map; L3+R3 opens the VR menu.
 - **Same-frame stereo**: both eyes are drawn every frame (`StereoMode=dual`), so there's no alternating-eye ghosting. An alternate-frame fallback (`afr`) is available.
 - **Native per-eye render resolution**: the game renders at the headset's recommended per-eye size (2688x2880 on Quest 3) multiplied by `RenderScale`, instead of a stretched 16:9 backbuffer.
 - **Sharpness**: AMD FidelityFX CAS sharpening in the VR output, optional single-pass FXAA, a 1:1 blit when the sizes match, and a fix for the sRGB double-gamma washout.

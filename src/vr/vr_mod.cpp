@@ -2045,7 +2045,8 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             HandsRenderParams hands_params{};
             VrInput::GrabState grab_state{};
             g_input.GetGrabState(grab_state);
-            if (!use_cinema && (g_cfg.hands_visible || g_cfg.arms_visible)) {
+            // ArmMode=static (1, default): keep game's own rider hands on bars; ArmMode=free (0): render 1:1 Touch VR hands + IK arms
+            if (!use_cinema && g_cfg.arm_mode == 0 && (g_cfg.hands_visible || g_cfg.arms_visible)) {
                 hands_params.visible = g_cfg.hands_visible;
                 // ArmMode=snap keeps the legacy snap-to-bars behaviour; free lets hands follow the controllers
                 hands_params.snap_to_bars = g_cfg.hands_snap_to_bars && g_cfg.arm_mode == 1;

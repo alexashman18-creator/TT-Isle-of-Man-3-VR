@@ -2,7 +2,14 @@
 
 All notable changes to TT3 VR are listed here.
 
-## [Unreleased] - detachable arms and grabbable handlebars
+## [Unreleased] - 72 Hz Virtual Desktop sweet-spot defaults & Static/Free arms
+
+### Changed
+- Default settings now match the tested **72 Hz Virtual Desktop sweet spot** (`TargetRefreshHz=72`, `RenderScale=1.00`, `Foveated=off`, `AutoQuality=0`, `FXAA=1`, `Sharpen=0.45`, `BikeSmoothing=1`, `WorldScale=0.40`, `IPDScale=2.00`, `FovMultiplier=0.98`, `SeatOffsetForward=-0.06`, Helmet View recommended).
+- Main VR menu **Arms** toggle switches cleanly between **Static** (default: game hands on handlebars, standard gamepad) and **Free movement** (1:1 Touch controller hands + IK arms visible in all views, grab the bars to steer while keeping stick/trigger controls active).
+- Short-click **L3** cycles camera view (`RB`), hold **L3** opens the in-game Map (`BACK`), and **L3+R3** opens the VR menu.
+
+## [0.4.0-arms] - detachable arms and grabbable handlebars
 
 ### Added
 - Visible arms: leather forearm and upper arm from estimated shoulders (from the headset pose) to each hand, using two-bone IK with elbows out and down. `ArmsVisible=1`.

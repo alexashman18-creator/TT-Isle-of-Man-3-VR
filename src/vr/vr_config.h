@@ -10,11 +10,11 @@ struct VrConfig {
     int render_mode = 0;            // legacy (0 = AFR)
     int stereo_mode = 1;            // 0 = AFR (alternate-frame), 1 = Dual (same-frame stereo)
     bool auto_switch_vr = true;     // Start in 2D Cinema Quad; auto-enter Stereo VR when riding
-    float world_scale = 1.0f;       // Overall head tracking translation scale
-    float ipd_scale = 1.25f;        // Stereo depth multiplier on eye separation (1.0 = natural, >1.0 = deeper 3D)
+    float world_scale = 0.40f;       // Overall head tracking translation scale
+    float ipd_scale = 2.00f;        // Stereo depth multiplier on eye separation (1.0 = natural, >1.0 = deeper 3D)
     float ipd_override = 0.0f;      // 0 = use OpenXR runtime IPD; >0 = override in metres
-    float fov_multiplier = 1.0f;    // FOV/zoom multiplier (1.0 = 1:1 OpenXR FOV, >1.0 = wider view)
-    float seat_offset_forward = -0.08f; // Metres along forward axis (-0.08 = 8cm back from windscreen)
+    float fov_multiplier = 0.98f;    // FOV/zoom multiplier (1.0 = 1:1 OpenXR FOV, >1.0 = wider view)
+    float seat_offset_forward = -0.06f; // Metres along forward axis (-0.08 = 8cm back from windscreen)
     float seat_offset_up = 0.0f;        // Metres up (+ = higher)
     float seat_offset_right = 0.0f;     // Metres right (+ = right)
     bool override_projection = true;
@@ -31,11 +31,11 @@ struct VrConfig {
     // resize when VR starts (4a704df behaviour) - that resize crashed on 23 Dec.
     int cinema_resolution = 0;
     int cinema_fit = 1;                  // CinemaFit: 1 = aspect (default: whole frame pillarboxed, no cut-off), 0 = crop
-    float render_scale = 0.85f;
+    float render_scale = 1.00f;
     int render_width = 0;
     int render_height = 0;
-    bool fxaa_enabled = false;
-    float sharpen_strength = 0.40f;
+    bool fxaa_enabled = true;
+    float sharpen_strength = 0.45f;
 
     // Hotkeys
     int recenter_key_vk = 0x79;          // VK_F10
@@ -51,7 +51,7 @@ struct VrConfig {
     float stick_deadzone = 0.08f;
     float trigger_deadzone = 0.05f;
     float grip_threshold = 0.55f;
-    float haptics_intensity = 0.80f;         // 0.0 = off, 1.0 = full OpenXR rumble
+    float haptics_intensity = 0.50f;         // 0.0 = off, 1.0 = full OpenXR rumble
 
     // Configurable button mappings (XInput button names: A, B, X, Y, LB, RB, START, BACK, L3, R3, DPAD_UP/DOWN/LEFT/RIGHT, NONE)
     std::string map_a = "A";
@@ -80,12 +80,12 @@ struct VrConfig {
     bool steering_override_stick = false; // 0 = blend with left stick; 1 = override when active
 
     // [Foveated] NVIDIA Variable Rate Shading (NVAPI D3D11 VRS)
-    int foveated_mode = 2;               // 0=off, 1=low, 2=medium, 3=high
+    int foveated_mode = 0;               // 0=off, 1=low, 2=medium, 3=high
     float foveated_inner_radius = 0.0f;  // 0.0 = preset default; else 0.15..0.75
-    bool auto_quality = true;            // Dynamically adjusts VRS (+ RenderScale if needed) to hold target Hz
-    bool motion_foveation = true;        // Tightens outer VRS ring slightly at high bike speed
-    int target_refresh_hz = 0;           // 0 = Auto (runtime Hz), or 72 / 80 / 90 / 120
-    int camera_smoothing = 2;            // 0=Off, 1=Low, 2=Med (default), 3=High (pitch/roll jitter damper)
+    bool auto_quality = false;            // Dynamically adjusts VRS (+ RenderScale if needed) to hold target Hz
+    bool motion_foveation = false;        // Tightens outer VRS ring slightly at high bike speed
+    int target_refresh_hz = 72;           // 0 = Auto (runtime Hz), or 72 / 80 / 90 / 120
+    int camera_smoothing = 0;            // 0=Off, 1=Low, 2=Med (default), 3=High (pitch/roll jitter damper)
     bool bike_smoothing = true;          // 1 = lock VR camera 1:1 to bike mesh + smooth jitter; 0 = 37d36b4 behaviour
 
     // [HUD] Separated HUD OpenXR quad layer
@@ -96,25 +96,25 @@ struct VrConfig {
 
     // [Hands] 3D gloved hands in VR
     bool hands_visible = true;
-    bool hands_snap_to_bars = true;      // Snap hands to virtual handlebars when HandlebarMode is on
+    bool hands_snap_to_bars = false;      // Snap hands to virtual handlebars when HandlebarMode is on
 
     // [Arms] Visible arms, free/snap arm mode and grabbable handlebars (detachable arms)
     bool arms_visible = true;            // Draw forearm + upper arm (two-bone IK) from shoulders to hands
-    int arm_mode = 0;                    // 0 = free (hands follow Touch controllers), 1 = snap (legacy HandsSnapToBars)
+    int arm_mode = 1;                    // 0 = free (hands follow Touch controllers), 1 = snap (legacy HandsSnapToBars)
     bool grab_bars = false;              // Squeeze grip near a virtual grip to hold the bars; both hands held = hand steering
     float grab_radius = 0.15f;           // Metres from the virtual grip within which a squeeze grabs
     float shoulder_width = 0.38f;        // Metres between shoulder joints
     float shoulder_drop = 0.22f;         // Metres below the eyes
     float shoulder_back = 0.08f;         // Metres behind the eyes
     float arm_length_scale = 1.0f;       // Scales upper arm (0.28 m) + forearm (0.26 m)
-    float grab_steer_sensitivity = 1.0f; // Multiplier on grabbed-bar steering output
-    float grab_steer_range_deg = 30.0f;  // Degrees of bar turn for full steering lock while grabbing
+    float grab_steer_sensitivity = 1.05f; // Multiplier on grabbed-bar steering output
+    float grab_steer_range_deg = 32.0f;  // Degrees of bar turn for full steering lock while grabbing
     bool grab_twist_throttle = false;    // Right hand twist adds throttle while the right hand holds the bar
     std::string grab_rear_brake = "X";   // Rear brake while GrabBars=1: X, Y, A, B, L3, R3, DPAD_*, NONE
-    int grab_grip_mode = 1;              // 0 = hold (squeeze grabs, release lets go), 1 = toggle (squeeze grabs, next squeeze releases)
+    int grab_grip_mode = 0;              // 0 = hold (squeeze grabs, release lets go), 1 = toggle (squeeze grabs, next squeeze releases)
     bool grab_ready_haptic = true;       // Soft pulse when a free hand enters its grip's grab radius
     float grab_ready_strength = 0.25f;   // Strength of the grab-ready pulse (0..1)
-    bool twist_brake = true;             // TwistBrake: rolling the right wrist forward past closed throttle brakes (front brake)
+    bool twist_brake = false;             // TwistBrake: rolling the right wrist forward past closed throttle brakes (front brake)
     float twist_brake_deadzone_deg = 6.0f;  // Forward twist past neutral before braking starts
     float twist_brake_range_deg = 25.0f;    // Further forward twist over which brake rises from 0 to full
     float twist_brake_strength = 1.0f;      // Max front-brake output from twist (0..1)
@@ -123,13 +123,13 @@ struct VrConfig {
     // [Comfort] Motion comfort options
     float horizon_lock = 0.0f;           // 0.0 = bike lean, 1.0 = fully level horizon
     float vignette_strength = 0.0f;      // 0.0 = off, 1.0 = strong speed/turn peripheral vignette
-    float camera_shake_scale = 0.35f;    // 1.0 = raw game shake, 0.0 = max damping
+    float camera_shake_scale = 1.00f;    // 1.0 = raw game shake, 0.0 = max damping
 
     // [Haptics] Telemetry-driven richer controller rumble
-    float haptics_engine_strength = 0.35f;
-    float haptics_kerb_strength = 0.75f;
-    float haptics_slip_strength = 0.60f;
-    float haptics_landing_strength = 0.90f;
+    float haptics_engine_strength = 0.45f;
+    float haptics_kerb_strength = 0.80f;
+    float haptics_slip_strength = 0.65f;
+    float haptics_landing_strength = 0.95f;
 };
 
 VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path);

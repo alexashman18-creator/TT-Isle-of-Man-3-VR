@@ -14,54 +14,39 @@ namespace {
 
 constexpr const char* kDefaultVrIni =
     "; TT3 VR — Native OpenXR + DX11 VR Mod (TT3VR.asi)\r\n"
+    "; Recommended Virtual Desktop refresh rate: 72 Hz (locked 72 FPS at 100% native resolution)\r\n"
+    "; Recommended in-game camera: Helmet View (short-click L3 to cycle camera, hold L3 for Map)\r\n"
     "; Hotkeys in-game:\r\n"
-    ";   F8  (or L3+R3 on Quest 3) = Toggle In-Game VR Settings & Calibration Menu\r\n"
-    ";   F10 = Recenter VR view & calibrate neutral lean/handlebar pose\r\n"
-    ";   F11 = Temporary override between 2D Cinema Quad and Stereo 3D VR (2nd press or next state change resumes auto)\r\n"
-    ";   F9  = Debug projection toggle (disabled unless AllowProjectionToggle=1)\r\n"
+    ";   F8  (or L3+R3 on Quest 3) = Toggle In-Game VR Settings Menu\r\n"
+    ";   F10 = Recenter VR view & calibrate riding posture\r\n"
+    ";   F11 = Temporary override between 2D Cinema Quad and Stereo 3D VR\r\n"
     "\r\n"
     "[VR]\r\n"
     "Enabled=1\r\n"
-    "; StereoMode: dual = same-frame stereo (both eyes every frame, zero AFR ghosting), afr = alternate-frame fallback\r\n"
+    "TargetRefreshHz=72\r\n"
     "StereoMode=dual\r\n"
-    "; 1 = Boot in 2D Cinema Quad (flat virtual screen) and auto-switch to Stereo 3D VR when riding\r\n"
     "AutoSwitchVrMode=1\r\n"
-    "; 1 = Drop to 2D Cinema Quad whenever an in-game menu / map screen is open (KTUGuiManager::IsMenuOpen)\r\n"
     "AutoSwitchMenuBlocksVr=1\r\n"
-    "; Auto-switch menu signal: level (IsMainMenu), hfsm (game-flow state), or both (default)\r\n"
     "AutoSwitchSignal=both\r\n"
-    "; World scale multiplier (1.0 = 1:1 metres)\r\n"
-    "WorldScale=1.00\r\n"
-    "; Stereo 3D depth multiplier on eye separation (1.0 = natural IPD, 1.25 = deeper 3D)\r\n"
-    "IPDScale=1.25\r\n"
-    "; 0.0 = use headset OpenXR IPD; >0 = override IPD in metres (e.g. 0.064)\r\n"
+    "WorldScale=0.40\r\n"
+    "IPDScale=2.00\r\n"
     "IPD_Override=0.0\r\n"
-    "; FOV/zoom multiplier (1.00 = 1:1 OpenXR FOV; >1.00 = wider view / further from windscreen)\r\n"
-    "FovMultiplier=1.00\r\n"
-    "; Seat/eye position offsets in metres (-0.08 = 8cm further back from windscreen)\r\n"
-    "SeatOffsetForward=-0.08\r\n"
+    "FovMultiplier=0.98\r\n"
+    "SeatOffsetForward=-0.06\r\n"
     "SeatOffsetUp=0.00\r\n"
     "SeatOffsetRight=0.00\r\n"
-    "; 1 = replace game projection matrix with OpenXR per-eye asymmetric FOV\r\n"
     "OverrideProjection=1\r\n"
-    "; 0 = F9 cannot turn projection off (prevents accidental double-image); 1 = debug toggle\r\n"
     "AllowProjectionToggle=0\r\n"
-    "; 1 = carry rider helmet shell with head pose to prevent clipping\r\n"
     "CarryHelmet=1\r\n"
-    "; 1 = force SyncInterval=0 on desktop Present while VR is active\r\n"
     "DisableGameVSync=1\r\n"
-    "; 1 = render TT3 natively at OpenXR per-eye resolution (Borderless/Windowed mode)\r\n"
     "ForceVrResolution=1\r\n"
-    "; Multiplier on headset recommended per-eye resolution (1.0 = 1:1 native 2688x2880; 0.85 for higher FPS)\r\n"
-    "RenderScale=0.85\r\n"
-    "; Optional explicit render width/height in pixels (0 = auto from OpenXR recommended size * RenderScale)\r\n"
+    "CinemaResolution=vr\r\n"
+    "CinemaFit=aspect\r\n"
+    "RenderScale=1.00\r\n"
     "RenderWidth=0\r\n"
     "RenderHeight=0\r\n"
-    "; 1 = single-pass FXAA in the VR blit shader (0 = off; keep 0 if in-game FXAA is on to avoid double-blur)\r\n"
-    "FXAA=0\r\n"
-    "; AMD FidelityFX CAS contrast-adaptive sharpening strength (0.0 = off, 0.5-0.8 = crisp VR)\r\n"
-    "Sharpen=0.60\r\n"
-    "; Virtual-Key codes (0x77 = F8, 0x78 = F9, 0x79 = F10, 0x7A = F11)\r\n"
+    "FXAA=1\r\n"
+    "Sharpen=0.45\r\n"
     "MenuToggleKeyVK=0x77\r\n"
     "RecenterKeyVK=0x79\r\n"
     "TrackingToggleKeyVK=0x7A\r\n"
@@ -69,17 +54,13 @@ constexpr const char* kDefaultVrIni =
     "LogIntervalMs=2000\r\n"
     "\r\n"
     "[Controller]\r\n"
-    "; 1 = Emulate XInput gamepad from Quest 3 OpenXR Touch controllers (no extra drivers)\r\n"
     "Enabled=1\r\n"
     "Slot=0\r\n"
-    "; 0 = Merge with real Xbox pad on Slot 0; 1 = Replace Slot 0 while Touch active (avoids VD double-input)\r\n"
     "OverrideRealPad=0\r\n"
     "StickDeadzone=0.08\r\n"
     "TriggerDeadzone=0.05\r\n"
     "GripThreshold=0.55\r\n"
-    "; Rumble intensity forwarded from XInputSetState to Quest 3 haptics (0.0 = off, 1.0 = full)\r\n"
-    "HapticsIntensity=0.80\r\n"
-    "; Button mappings: A, B, X, Y, LB, RB, START, BACK, L3, R3, DPAD_UP/DOWN/LEFT/RIGHT, NONE\r\n"
+    "HapticsIntensity=0.50\r\n"
     "MapA=A\r\n"
     "MapB=B\r\n"
     "MapX=X\r\n"
@@ -91,22 +72,69 @@ constexpr const char* kDefaultVrIni =
     "MapRightStickClick=R3\r\n"
     "\r\n"
     "[Steering]\r\n"
-    "; Optional immersive steering modes (both default OFF; toggleable in the F8 / L3+R3 VR menu)\r\n"
     "LeanToTurn=0\r\n"
     "LeanDeadzoneDeg=4.0\r\n"
     "LeanSensitivity=1.00\r\n"
     "LeanLateralWeight=0.50\r\n"
     "HandlebarMode=0\r\n"
-    "HandlebarDeadzoneDeg=0.8\r\n"
-    "HandlebarRangeDeg=25.0\r\n"
-    "; Response curve: 1.00 = linear, >1.00 = expo (1.35 gives finer center precision)\r\n"
+    "HandlebarDeadzoneDeg=2.00\r\n"
+    "HandlebarRangeDeg=30.00\r\n"
     "HandlebarCurve=1.35\r\n"
-    "; Exponential smoothing: 0.00 = raw/zero lag, 0.08 = minimal jitter filter\r\n"
     "HandlebarSmoothing=0.08\r\n"
     "HandlebarTwistThrottle=0\r\n"
     "HandlebarTwistRangeDeg=45.0\r\n"
-    "; 0 = Blend immersive steering with left stick; 1 = Override left stick when active\r\n"
-    "OverrideStick=0\r\n";
+    "OverrideStick=0\r\n"
+    "\r\n"
+    "[Foveated]\r\n"
+    "Foveated=off\r\n"
+    "FoveatedInnerRadius=0.00\r\n"
+    "AutoQuality=0\r\n"
+    "MotionFoveation=0\r\n"
+    "\r\n"
+    "[HUD]\r\n"
+    "HudMode=dash\r\n"
+    "HudDistance=0.85\r\n"
+    "HudSize=0.75\r\n"
+    "HudHeight=-0.22\r\n"
+    "\r\n"
+    "[Hands]\r\n"
+    "HandsVisible=1\r\n"
+    "HandsSnapToBars=0\r\n"
+    "\r\n"
+    "[Arms]\r\n"
+    "ArmsVisible=1\r\n"
+    "ArmMode=static\r\n"
+    "GrabBars=0\r\n"
+    "GrabRadius=0.15\r\n"
+    "ShoulderWidth=0.38\r\n"
+    "ShoulderDrop=0.22\r\n"
+    "ShoulderBack=0.08\r\n"
+    "ArmLengthScale=1.00\r\n"
+    "GrabSteerSensitivity=1.05\r\n"
+    "GrabSteerRangeDeg=32.00\r\n"
+    "GrabTwistThrottle=0\r\n"
+    "GrabRearBrake=X\r\n"
+    "GrabGripMode=hold\r\n"
+    "GrabReadyHaptic=1\r\n"
+    "GrabReadyStrength=0.25\r\n"
+    "TwistBrake=0\r\n"
+    "TwistBrakeDeadzoneDeg=6.00\r\n"
+    "TwistBrakeRangeDeg=25.00\r\n"
+    "TwistBrakeStrength=1.00\r\n"
+    "TwistBrakeCurve=1.00\r\n"
+    "\r\n"
+    "[Comfort]\r\n"
+    "BikeSmoothing=1\r\n"
+    "CameraSmoothing=0\r\n"
+    "HorizonLock=0.00\r\n"
+    "VignetteStrength=0.00\r\n"
+    "CameraShakeScale=1.00\r\n"
+    "\r\n"
+    "[Haptics]\r\n"
+    "EngineStrength=0.45\r\n"
+    "KerbStrength=0.80\r\n"
+    "SlipStrength=0.65\r\n"
+    "LandingStrength=0.95\r\n";
 
 float ReadFloat(const wchar_t* sec, const wchar_t* key, float def, const wchar_t* path) {
     wchar_t buf[64]{};
@@ -180,11 +208,11 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
         AppendIfMissing(L"VR", L"StereoMode", L"dual", p);
     }
     c.auto_switch_vr = ReadIntHexOrDec(L"VR", L"AutoSwitchVrMode", 1, p) != 0;
-    c.world_scale = std::clamp(ReadFloat(L"VR", L"WorldScale", 1.0f, p), 0.1f, 5.0f);
-    c.ipd_scale = std::clamp(ReadFloat(L"VR", L"IPDScale", 1.25f, p), 0.2f, 3.0f);
+    c.world_scale = std::clamp(ReadFloat(L"VR", L"WorldScale", 0.40f, p), 0.1f, 5.0f);
+    c.ipd_scale = std::clamp(ReadFloat(L"VR", L"IPDScale", 2.00f, p), 0.2f, 3.0f);
     c.ipd_override = std::clamp(ReadFloat(L"VR", L"IPD_Override", 0.0f, p), 0.0f, 0.20f);
-    c.fov_multiplier = std::clamp(ReadFloat(L"VR", L"FovMultiplier", 1.0f, p), 0.65f, 1.35f);
-    c.seat_offset_forward = std::clamp(ReadFloat(L"VR", L"SeatOffsetForward", -0.08f, p), -0.60f, 0.60f);
+    c.fov_multiplier = std::clamp(ReadFloat(L"VR", L"FovMultiplier", 0.98f, p), 0.65f, 1.35f);
+    c.seat_offset_forward = std::clamp(ReadFloat(L"VR", L"SeatOffsetForward", -0.06f, p), -0.60f, 0.60f);
     c.seat_offset_up = std::clamp(ReadFloat(L"VR", L"SeatOffsetUp", 0.0f, p), -0.40f, 0.40f);
     c.seat_offset_right = std::clamp(ReadFloat(L"VR", L"SeatOffsetRight", 0.0f, p), -0.40f, 0.40f);
     c.override_projection = ReadIntHexOrDec(L"VR", L"OverrideProjection", 1, p) != 0;
@@ -209,11 +237,11 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
         for (auto& ch : cf) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         c.cinema_fit = (cf == "aspect") ? 1 : 0;
     }
-    c.render_scale = std::clamp(ReadFloat(L"VR", L"RenderScale", 0.85f, p), 0.5f, 1.5f);
+    c.render_scale = std::clamp(ReadFloat(L"VR", L"RenderScale", 1.00f, p), 0.5f, 1.5f);
     c.render_width = std::clamp(ReadIntHexOrDec(L"VR", L"RenderWidth", 0, p), 0, 4096);
     c.render_height = std::clamp(ReadIntHexOrDec(L"VR", L"RenderHeight", 0, p), 0, 4096);
-    c.fxaa_enabled = ReadIntHexOrDec(L"VR", L"FXAA", 0, p) != 0;
-    c.sharpen_strength = std::clamp(ReadFloat(L"VR", L"Sharpen", 0.60f, p), 0.0f, 1.0f);
+    c.fxaa_enabled = ReadIntHexOrDec(L"VR", L"FXAA", 1, p) != 0;
+    c.sharpen_strength = std::clamp(ReadFloat(L"VR", L"Sharpen", 0.45f, p), 0.0f, 1.0f);
 
     c.menu_toggle_key_vk = ReadIntHexOrDec(L"VR", L"MenuToggleKeyVK", 0x77, p);
     c.recenter_key_vk = ReadIntHexOrDec(L"VR", L"RecenterKeyVK", 0x79, p);
@@ -228,7 +256,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.stick_deadzone = std::clamp(ReadFloat(L"Controller", L"StickDeadzone", 0.08f, p), 0.0f, 0.5f);
     c.trigger_deadzone = std::clamp(ReadFloat(L"Controller", L"TriggerDeadzone", 0.05f, p), 0.0f, 0.5f);
     c.grip_threshold = std::clamp(ReadFloat(L"Controller", L"GripThreshold", 0.55f, p), 0.1f, 0.95f);
-    c.haptics_intensity = std::clamp(ReadFloat(L"Controller", L"HapticsIntensity", 0.80f, p), 0.0f, 1.0f);
+    c.haptics_intensity = std::clamp(ReadFloat(L"Controller", L"HapticsIntensity", 0.50f, p), 0.0f, 1.0f);
 
     c.map_a = ReadStr(L"Controller", L"MapA", "A", p);
     c.map_b = ReadStr(L"Controller", L"MapB", "B", p);
@@ -258,24 +286,24 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
 
     // [Foveated]
     {
-        std::string fv = ReadStr(L"Foveated", L"Foveated", "medium", p);
+        std::string fv = ReadStr(L"Foveated", L"Foveated", "off", p);
         for (auto& ch : fv) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         if (fv == "off" || fv == "0") c.foveated_mode = 0;
         else if (fv == "low" || fv == "1") c.foveated_mode = 1;
         else if (fv == "high" || fv == "3") c.foveated_mode = 3;
         else c.foveated_mode = 2;
-        AppendIfMissing(L"Foveated", L"Foveated", L"medium", p);
+        AppendIfMissing(L"Foveated", L"Foveated", L"off", p);
     }
     c.foveated_inner_radius = std::clamp(ReadFloat(L"Foveated", L"FoveatedInnerRadius", 0.0f, p), 0.0f, 0.75f);
     AppendIfMissing(L"Foveated", L"FoveatedInnerRadius", L"0.00", p);
-    c.auto_quality = ReadIntHexOrDec(L"Foveated", L"AutoQuality", 1, p) != 0;
-    AppendIfMissing(L"Foveated", L"AutoQuality", L"1", p);
-    c.motion_foveation = ReadIntHexOrDec(L"Foveated", L"MotionFoveation", 1, p) != 0;
-    AppendIfMissing(L"Foveated", L"MotionFoveation", L"1", p);
-    c.target_refresh_hz = std::clamp(ReadIntHexOrDec(L"VR", L"TargetRefreshHz", 0, p), 0, 144);
-    AppendIfMissing(L"VR", L"TargetRefreshHz", L"0", p);
-    c.camera_smoothing = std::clamp(ReadIntHexOrDec(L"Comfort", L"CameraSmoothing", 2, p), 0, 3);
-    AppendIfMissing(L"Comfort", L"CameraSmoothing", L"2", p);
+    c.auto_quality = ReadIntHexOrDec(L"Foveated", L"AutoQuality", 0, p) != 0;
+    AppendIfMissing(L"Foveated", L"AutoQuality", L"0", p);
+    c.motion_foveation = ReadIntHexOrDec(L"Foveated", L"MotionFoveation", 0, p) != 0;
+    AppendIfMissing(L"Foveated", L"MotionFoveation", L"0", p);
+    c.target_refresh_hz = std::clamp(ReadIntHexOrDec(L"VR", L"TargetRefreshHz", 72, p), 0, 144);
+    AppendIfMissing(L"VR", L"TargetRefreshHz", L"72", p);
+    c.camera_smoothing = std::clamp(ReadIntHexOrDec(L"Comfort", L"CameraSmoothing", 0, p), 0, 3);
+    AppendIfMissing(L"Comfort", L"CameraSmoothing", L"0", p);
     c.bike_smoothing = ReadIntHexOrDec(L"Comfort", L"BikeSmoothing", 1, p) != 0;
     AppendIfMissing(L"Comfort", L"BikeSmoothing", L"1", p);
 
@@ -298,17 +326,17 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     // [Hands]
     c.hands_visible = ReadIntHexOrDec(L"Hands", L"HandsVisible", 1, p) != 0;
     AppendIfMissing(L"Hands", L"HandsVisible", L"1", p);
-    c.hands_snap_to_bars = ReadIntHexOrDec(L"Hands", L"HandsSnapToBars", 1, p) != 0;
+    c.hands_snap_to_bars = ReadIntHexOrDec(L"Hands", L"HandsSnapToBars", 0, p) != 0;
     AppendIfMissing(L"Hands", L"HandsSnapToBars", L"1", p);
 
     // [Arms]
     c.arms_visible = ReadIntHexOrDec(L"Arms", L"ArmsVisible", 1, p) != 0;
     AppendIfMissing(L"Arms", L"ArmsVisible", L"1", p);
     {
-        std::string am = ReadStr(L"Arms", L"ArmMode", "free", p);
+        std::string am = ReadStr(L"Arms", L"ArmMode", "static", p);
         for (auto& ch : am) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        c.arm_mode = (am == "snap" || am == "1") ? 1 : 0;
-        AppendIfMissing(L"Arms", L"ArmMode", L"free", p);
+        c.arm_mode = (am == "free" || am == "0") ? 0 : 1;
+        AppendIfMissing(L"Arms", L"ArmMode", L"static", p);
     }
     c.grab_bars = ReadIntHexOrDec(L"Arms", L"GrabBars", 0, p) != 0;
     AppendIfMissing(L"Arms", L"GrabBars", L"0", p);
@@ -322,9 +350,9 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"Arms", L"ShoulderBack", L"0.08", p);
     c.arm_length_scale = std::clamp(ReadFloat(L"Arms", L"ArmLengthScale", 1.0f, p), 0.70f, 1.40f);
     AppendIfMissing(L"Arms", L"ArmLengthScale", L"1.00", p);
-    c.grab_steer_sensitivity = std::clamp(ReadFloat(L"Arms", L"GrabSteerSensitivity", 1.0f, p), 0.25f, 3.00f);
+    c.grab_steer_sensitivity = std::clamp(ReadFloat(L"Arms", L"GrabSteerSensitivity", 1.05f, p), 0.25f, 3.00f);
     AppendIfMissing(L"Arms", L"GrabSteerSensitivity", L"1.00", p);
-    c.grab_steer_range_deg = std::clamp(ReadFloat(L"Arms", L"GrabSteerRangeDeg", 30.0f, p), 10.0f, 90.0f);
+    c.grab_steer_range_deg = std::clamp(ReadFloat(L"Arms", L"GrabSteerRangeDeg", 32.0f, p), 10.0f, 90.0f);
     AppendIfMissing(L"Arms", L"GrabSteerRangeDeg", L"30.0", p);
     c.grab_twist_throttle = ReadIntHexOrDec(L"Arms", L"GrabTwistThrottle", 0, p) != 0;
     AppendIfMissing(L"Arms", L"GrabTwistThrottle", L"0", p);
@@ -332,7 +360,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     for (auto& ch : c.grab_rear_brake) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
     AppendIfMissing(L"Arms", L"GrabRearBrake", L"X", p);
     {
-        std::string gm = ReadStr(L"Arms", L"GrabGripMode", "toggle", p);
+        std::string gm = ReadStr(L"Arms", L"GrabGripMode", "hold", p);
         for (auto& ch : gm) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         c.grab_grip_mode = (gm == "hold" || gm == "0") ? 0 : 1;
         AppendIfMissing(L"Arms", L"GrabGripMode", L"toggle", p);
@@ -341,7 +369,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"Arms", L"GrabReadyHaptic", L"1", p);
     c.grab_ready_strength = std::clamp(ReadFloat(L"Arms", L"GrabReadyStrength", 0.25f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Arms", L"GrabReadyStrength", L"0.25", p);
-    c.twist_brake = ReadIntHexOrDec(L"Arms", L"TwistBrake", 1, p) != 0;
+    c.twist_brake = ReadIntHexOrDec(L"Arms", L"TwistBrake", 0, p) != 0;
     AppendIfMissing(L"Arms", L"TwistBrake", L"1", p);
     c.twist_brake_deadzone_deg = std::clamp(ReadFloat(L"Arms", L"TwistBrakeDeadzoneDeg", 6.0f, p), 0.0f, 30.0f);
     AppendIfMissing(L"Arms", L"TwistBrakeDeadzoneDeg", L"6.0", p);
@@ -357,17 +385,17 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"Comfort", L"HorizonLock", L"0.00", p);
     c.vignette_strength = std::clamp(ReadFloat(L"Comfort", L"VignetteStrength", 0.0f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Comfort", L"VignetteStrength", L"0.00", p);
-    c.camera_shake_scale = std::clamp(ReadFloat(L"Comfort", L"CameraShakeScale", 0.35f, p), 0.0f, 1.0f);
+    c.camera_shake_scale = std::clamp(ReadFloat(L"Comfort", L"CameraShakeScale", 1.00f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Comfort", L"CameraShakeScale", L"0.85", p);
 
     // [Haptics]
-    c.haptics_engine_strength = std::clamp(ReadFloat(L"Haptics", L"EngineStrength", 0.35f, p), 0.0f, 1.0f);
+    c.haptics_engine_strength = std::clamp(ReadFloat(L"Haptics", L"EngineStrength", 0.45f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Haptics", L"EngineStrength", L"0.35", p);
-    c.haptics_kerb_strength = std::clamp(ReadFloat(L"Haptics", L"KerbStrength", 0.75f, p), 0.0f, 1.0f);
+    c.haptics_kerb_strength = std::clamp(ReadFloat(L"Haptics", L"KerbStrength", 0.80f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Haptics", L"KerbStrength", L"0.75", p);
-    c.haptics_slip_strength = std::clamp(ReadFloat(L"Haptics", L"SlipStrength", 0.60f, p), 0.0f, 1.0f);
+    c.haptics_slip_strength = std::clamp(ReadFloat(L"Haptics", L"SlipStrength", 0.65f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Haptics", L"SlipStrength", L"0.60", p);
-    c.haptics_landing_strength = std::clamp(ReadFloat(L"Haptics", L"LandingStrength", 0.90f, p), 0.0f, 1.0f);
+    c.haptics_landing_strength = std::clamp(ReadFloat(L"Haptics", L"LandingStrength", 0.95f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Haptics", L"LandingStrength", L"0.90", p);
 
     return c;
@@ -420,7 +448,7 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteInt(L"Hands", L"HandsSnapToBars", c.hands_snap_to_bars ? 1 : 0, p);
 
     WriteInt(L"Arms", L"ArmsVisible", c.arms_visible ? 1 : 0, p);
-    WritePrivateProfileStringW(L"Arms", L"ArmMode", c.arm_mode == 1 ? L"snap" : L"free", p);
+    WritePrivateProfileStringW(L"Arms", L"ArmMode", c.arm_mode == 1 ? L"static" : L"free", p);
     WriteInt(L"Arms", L"GrabBars", c.grab_bars ? 1 : 0, p);
     WriteFloat(L"Arms", L"GrabRadius", c.grab_radius, p);
     WriteFloat(L"Arms", L"ShoulderWidth", c.shoulder_width, p);

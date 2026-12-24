@@ -171,11 +171,11 @@ struct MenuEntry {
 constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_RECENTER,    "RECENTER & CALIBRATE", "Center your VR view and riding posture", false},
     {ITEM_MAIN_TARGET_FPS,  "TARGET FPS",           "Frame rate goal for Auto Quality (match Virtual Desktop)", false},
-    {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "Perf=0.80+High VRS | Balanced=0.85+Med | Sharp=1.00+Med", false},
+    {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (100% Native) | 90Hz Balanced | 90Hz Perf", false},
     {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Steadies bike against your view. Off = original behaviour", false},
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
     {ITEM_MAIN_CONTROLS,    "CONTROLS",             "Standard/Grab Bars. L3 tap=Camera, L3 hold=Map", false},
-    {ITEM_MAIN_ARMS,        "VIRTUAL ARMS",         "Show rider arms and hands in VR", false},
+    {ITEM_MAIN_ARMS,        "ARMS",                 "Static: hands on bars | Free: 1:1 Touch arms + grab bars", false},
     {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall bike and world size", false},
     {ITEM_MAIN_ADVANCED,    "ADVANCED SETTINGS >",  "Full tuning: VRS, Auto Quality, HUD, IPD, seat, haptics", false},
     {ITEM_MAIN_RESUME,      "SAVE & RESUME",        "Save settings to TT3VR.ini and close menu", false},
@@ -238,35 +238,38 @@ constexpr int kAdvCount  = static_cast<int>(sizeof(kAdvEntries) / sizeof(kAdvEnt
 constexpr int kAdvVisibleRows = 15;
 
 int DetectQualityPreset(const VrConfig& cfg) {
-    if (cfg.foveated_mode == 3 && std::fabs(cfg.render_scale - 0.80f) < 0.02f && !cfg.fxaa_enabled) return 0;  // Performance
-    if (cfg.foveated_mode == 2 && std::fabs(cfg.render_scale - 0.85f) < 0.02f && !cfg.fxaa_enabled) return 1;  // Balanced
-    if (cfg.foveated_mode == 2 && std::fabs(cfg.render_scale - 1.00f) < 0.02f && !cfg.fxaa_enabled) return 2;  // Sharp
-    return 3;  // Custom
+    if (cfg.foveated_mode == 0 && std::fabs(cfg.render_scale - 1.00f) < 0.02f && !cfg.auto_quality && cfg.target_refresh_hz == 72) return 0;
+    if (cfg.foveated_mode == 2 && std::fabs(cfg.render_scale - 0.85f) < 0.02f && !cfg.fxaa_enabled) return 1;
+    if (cfg.foveated_mode == 3 && std::fabs(cfg.render_scale - 0.80f) < 0.02f && !cfg.fxaa_enabled) return 2;
+    return 3;
 }
 
 void ApplyQualityPreset(VrConfig& cfg, int preset) {
     if (preset == 0) {
-        cfg.render_scale = 0.80f;
-        cfg.foveated_mode = 3;  // High
+        cfg.target_refresh_hz = 72;
+        cfg.render_scale = 1.00f;
+        cfg.foveated_mode = 0;
         cfg.foveated_inner_radius = 0.0f;
-        cfg.fxaa_enabled = false;
-        cfg.sharpen_strength = 0.40f;
-        cfg.auto_quality = true;
-        cfg.motion_foveation = true;
+        cfg.fxaa_enabled = true;
+        cfg.sharpen_strength = 0.45f;
+        cfg.auto_quality = false;
+        cfg.motion_foveation = false;
     } else if (preset == 1) {
+        cfg.target_refresh_hz = 90;
         cfg.render_scale = 0.85f;
-        cfg.foveated_mode = 2;  // Medium
+        cfg.foveated_mode = 2;
         cfg.foveated_inner_radius = 0.0f;
         cfg.fxaa_enabled = false;
         cfg.sharpen_strength = 0.40f;
         cfg.auto_quality = true;
         cfg.motion_foveation = true;
     } else {
-        cfg.render_scale = 1.00f;
-        cfg.foveated_mode = 2;  // Medium
+        cfg.target_refresh_hz = 90;
+        cfg.render_scale = 0.80f;
+        cfg.foveated_mode = 3;
         cfg.foveated_inner_radius = 0.0f;
         cfg.fxaa_enabled = false;
-        cfg.sharpen_strength = 0.45f;
+        cfg.sharpen_strength = 0.40f;
         cfg.auto_quality = true;
         cfg.motion_foveation = true;
     }
@@ -453,6 +456,16 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 changed = true;
                 break;
             case ITEM_MAIN_ARMS:
+                cfg.arm_mode = (cfg.arm_mode == 0) ? 1 : 0;  // 1=Static (default), 0=Free movement
+                if (cfg.arm_mode == 0) {
+                    cfg.arms_visible = true;
+                    cfg.hands_visible = true;
+                    cfg.grab_bars = true;
+                } else {
+                    cfg.grab_bars = false;
+                }
+                changed = true;
+                break;
             case ITEM_ARMS_VISIBLE:
                 cfg.arms_visible = !cfg.arms_visible;
                 changed = true;
@@ -757,7 +770,7 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 val_col = RGBA(105, 240, 174);
                 break;
             case ITEM_MAIN_QUALITY: {
-                static const char* kQ[4] = {"PERFORMANCE", "BALANCED", "SHARP", "CUSTOM"};
+                static const char* kQ[4] = {"72HZ SWEET SPOT", "90HZ BALANCED", "90HZ PERF", "CUSTOM"};
                 const int p = DetectQualityPreset(cfg);
                 std::snprintf(valbuf, sizeof(valbuf), "< %s >", kQ[p]);
                 val_col = (p == 0 || p == 1) ? RGBA(105, 240, 174) : RGBA(255, 213, 79);
@@ -779,6 +792,9 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 val_col = RGBA(130, 210, 255);
                 break;
             case ITEM_MAIN_ARMS:
+                std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.arm_mode == 0 ? "FREE MOVEMENT" : "STATIC");
+                val_col = cfg.arm_mode == 0 ? RGBA(105, 240, 174) : RGBA(130, 210, 255);
+                break;
             case ITEM_ARMS_VISIBLE:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.arms_visible ? "ON" : "OFF");
                 val_col = cfg.arms_visible ? RGBA(105, 240, 174) : RGBA(255, 138, 128);
