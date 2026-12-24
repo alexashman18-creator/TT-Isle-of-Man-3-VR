@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include "vr/vr_math.h"
+#include "logging.h"
 
 namespace tt3_vr {
 
@@ -100,6 +101,7 @@ enum MenuItemId {
     ITEM_MAIN_CAM_SMOOTH,
     ITEM_MAIN_CONTROLS,
     ITEM_MAIN_ARMS,
+    ITEM_MAIN_CALIB_ARMS,
     ITEM_MAIN_WORLD_SCALE,
     ITEM_MAIN_ADVANCED,
     ITEM_MAIN_RESUME,
@@ -176,6 +178,7 @@ constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
     {ITEM_MAIN_CONTROLS,    "CONTROLS",             "Standard/Grab Bars. L3 tap=Camera, L3 hold=Map", false},
     {ITEM_MAIN_ARMS,        "ARMS",                 "Static: hands on bars | Free: 1:1 Touch arms + grab bars", false},
+    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Free arms: stretch arms forward, hold both triggers to set arm length", false},
     {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall bike and world size", false},
     {ITEM_MAIN_ADVANCED,    "ADVANCED SETTINGS >",  "Full tuning: VRS, Auto Quality, HUD, IPD, seat, haptics", false},
     {ITEM_MAIN_RESUME,      "SAVE & RESUME",        "Save settings to TT3VR.ini and close menu", false},
@@ -234,6 +237,16 @@ constexpr MenuEntry kAdvEntries[] = {
 };
 
 constexpr int kMainCount = static_cast<int>(sizeof(kMainEntries) / sizeof(kMainEntries[0]));
+
+// Main page entries actually shown: CALIBRATE ARMS only while Arms = Free movement.
+int BuildMainView(const VrConfig& cfg, MenuEntry* out) {
+    int n = 0;
+    for (int i = 0; i < kMainCount; ++i) {
+        if (kMainEntries[i].id == ITEM_MAIN_CALIB_ARMS && cfg.arm_mode != 0) continue;
+        out[n++] = kMainEntries[i];
+    }
+    return n;
+}
 constexpr int kAdvCount  = static_cast<int>(sizeof(kAdvEntries) / sizeof(kAdvEntries[0]));
 constexpr int kAdvVisibleRows = 15;
 
@@ -300,6 +313,10 @@ void VrMenu::Toggle(const EyePoseState views[2]) {
     selected_ = 0;
     scroll_top_ = 0;
     dirty_ = true;
+    calib_hold_since_ = 0;
+    calib_done_ = false;
+    calib_failed_ = false;
+    calib_wait_release_ = false;
     changed_since_open_ = false;
     prev_a_ = true;
     prev_b_ = true;
@@ -381,10 +398,85 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
     prev_a_ = btn_a;
     prev_b_ = btn_b;
 
+    if (page_ == 2) {
+        // Manual arm calibration prompt.
+        dirty_ = true;
+        if (press_b) {
+            page_ = 0;
+            calib_hold_since_ = 0;
+            return act;
+        }
+        const bool both = ctrl.left_trigger > 0.75f && ctrl.right_trigger > 0.75f
+                       && ctrl.left_pose_valid && ctrl.right_pose_valid && head_pose_valid_;
+        if (!both) {
+            calib_hold_since_ = 0;
+            // Redo: after a result, both triggers must be released before a new hold counts.
+            if (ctrl.left_trigger < 0.3f && ctrl.right_trigger < 0.3f) calib_wait_release_ = false;
+            return act;
+        }
+        if (calib_wait_release_) return act;
+        if (calib_hold_since_ == 0) {
+            calib_hold_since_ = now;
+            return act;
+        }
+        if (now - calib_hold_since_ < 500) return act;
+        calib_hold_since_ = 0;
+
+        const Quat hq{head_pose_.orientation.x, head_pose_.orientation.y, head_pose_.orientation.z, head_pose_.orientation.w};
+        const Quat body_yaw = QuatYawOnly(hq);
+        const XrPosef* hp[2] = {&ctrl.left_grip_pose, &ctrl.right_grip_pose};
+        float len[2] = {0.0f, 0.0f};
+        float lat[2] = {0.0f, 0.0f};
+        const Vec3 right_axis = QuatRotate(body_yaw, {1.0f, 0.0f, 0.0f});
+        for (int h = 0; h < 2; ++h) {
+            const float side = (h == 0) ? -1.0f : 1.0f;
+            // Shoulders estimated from the HMD: 0.18 m down, half the shoulder width to each side, ShoulderBack behind.
+            const Vec3 sh_off = QuatRotate(body_yaw, {side * 0.5f * cfg.shoulder_width, -0.18f, cfg.shoulder_back});
+            const Quat cq{hp[h]->orientation.x, hp[h]->orientation.y, hp[h]->orientation.z, hp[h]->orientation.w};
+            const Vec3 w_off = QuatRotate(cq, {0.0f, -0.005f, 0.105f});  // same wrist offset as the arm renderer
+            const Vec3 v{hp[h]->position.x + w_off.x - head_pose_.position.x,
+                         hp[h]->position.y + w_off.y - head_pose_.position.y,
+                         hp[h]->position.z + w_off.z - head_pose_.position.z};
+            const Vec3 d{v.x - sh_off.x, v.y - sh_off.y, v.z - sh_off.z};
+            len[h] = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            lat[h] = v.x * right_axis.x + v.y * right_axis.y + v.z * right_axis.z;
+        }
+        const float avg = 0.5f * (len[0] + len[1]);
+        if (avg < 0.35f || avg > 0.90f || std::fabs(len[0] - len[1]) > 0.15f) {
+            calib_failed_ = true;
+            Log::Line("[arms] Manual calibration rejected: shoulder-to-wrist L=%.3f m R=%.3f m (stretch both arms out evenly)", len[0], len[1]);
+            return act;
+        }
+        calib_failed_ = false;
+        // Arm length shoulder->wrist; base model is 0.28 + 0.26 = 0.54 m, split kept at 28:26.
+        cfg.arm_length_scale = std::clamp(std::round(avg / 0.54f * 100.0f) / 100.0f, 0.65f, 1.60f);
+        const float sep = lat[1] - lat[0];
+        if (sep > 0.24f && sep < 0.70f) {
+            cfg.shoulder_width = std::clamp(std::round(sep * 100.0f) / 100.0f, 0.26f, 0.50f);
+        }
+        cfg.shoulder_drop = 0.18f;
+        cfg.arm_length_calibrated = true;
+        cfg.arms_visible = true;
+        calib_len_ = avg;
+        calib_width_ = cfg.shoulder_width;
+        calib_scale_ = cfg.arm_length_scale;
+        calib_done_ = true;
+        calib_wait_release_ = true;
+        act.arm_calib_saved = true;
+        Log::Line("[arms] Manual calibration: shoulder-to-wrist L=%.3f m R=%.3f m -> ArmLengthScale=%.2f (upper %.3f m, forearm %.3f m), ShoulderWidth=%.2f m, ShoulderDrop=0.18, ArmLengthCalibrated=1",
+                  len[0], len[1], cfg.arm_length_scale, 0.28f * cfg.arm_length_scale, 0.26f * cfg.arm_length_scale, cfg.shoulder_width);
+        act.arm_calib_haptic = true;
+        act.config_changed = true;
+        return act;
+    }
+
     if (press_b) {
         if (page_ == 1) {
             page_ = 0;
-            selected_ = 8;  // highlight "Advanced Settings >"
+            MenuEntry mv[kMainCount]{};
+            const int mc = BuildMainView(cfg, mv);
+            selected_ = 0;
+            for (int i = 0; i < mc; ++i) if (mv[i].id == ITEM_MAIN_ADVANCED) selected_ = i;
             scroll_top_ = 0;
             dirty_ = true;
             return act;
@@ -393,8 +485,15 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
         return act;
     }
 
-    const MenuEntry* entries = (page_ == 0) ? kMainEntries : kAdvEntries;
-    const int count = (page_ == 0) ? kMainCount : kAdvCount;
+    MenuEntry main_view[kMainCount]{};
+    const int main_count = BuildMainView(cfg, main_view);
+    const MenuEntry* entries = (page_ == 0) ? main_view : kAdvEntries;
+    const int count = (page_ == 0) ? main_count : kAdvCount;
+    if (selected_ >= count) selected_ = count - 1;
+    auto main_index_of = [&](int id) {
+        for (int i = 0; i < main_count; ++i) if (main_view[i].id == id) return i;
+        return 0;
+    };
 
     if (step_y) {
         int next = selected_;
@@ -455,6 +554,16 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 if (cfg.grab_bars) { cfg.arms_visible = true; cfg.hands_visible = true; }
                 changed = true;
                 break;
+            case ITEM_MAIN_CALIB_ARMS:
+                if (press_a && cfg.arm_mode == 0) {
+                    page_ = 2;
+                    calib_hold_since_ = 0;
+                    calib_done_ = false;
+                    calib_failed_ = false;
+                    calib_wait_release_ = false;
+                    dirty_ = true;
+                }
+                break;
             case ITEM_MAIN_ARMS:
                 cfg.arm_mode = (cfg.arm_mode == 0) ? 1 : 0;  // 1=Static (default), 0=Free movement
                 if (cfg.arm_mode == 0) {
@@ -492,7 +601,7 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
             case ITEM_ADV_BACK:
                 if (press_a) {
                     page_ = 0;
-                    selected_ = 8;
+                    selected_ = main_index_of(ITEM_MAIN_ADVANCED);
                     scroll_top_ = 0;
                     dirty_ = true;
                 }
@@ -714,7 +823,43 @@ void VrMenu::DrawText(int x, int y, const char* text, int scale, uint32_t color)
     }
 }
 
+const uint32_t* VrMenu::RenderArmCalibration(const VrConfig& cfg) {
+    DrawRect(0, 0, kWidth, kHeight, RGBA(10, 14, 22, 240));
+    DrawRectOutline(0, 0, kWidth, kHeight, 4, RGBA(56, 152, 255, 255));
+    DrawRect(4, 4, kWidth - 8, 50, RGBA(20, 44, 82, 255));
+    DrawText(22, 18, "TT3 VR  -  CALIBRATE ARMS", 2, RGBA(255, 255, 255));
+
+    char line[96]{};
+    if (calib_done_) {
+        DrawText(60, 150, "ARMS CALIBRATED", 4, RGBA(105, 240, 174));
+        std::snprintf(line, sizeof(line), "ARM LENGTH %.2f M (SCALE %.2f)", calib_len_, calib_scale_);
+        DrawText(60, 230, line, 2, RGBA(225, 235, 248));
+        std::snprintf(line, sizeof(line), "SHOULDER WIDTH %.2f M", calib_width_);
+        DrawText(60, 265, line, 2, RGBA(225, 235, 248));
+        DrawText(60, 320, "SAVED TO TT3VR.INI", 2, RGBA(160, 185, 215));
+        DrawText(60, 380, "HOLD BOTH TRIGGERS AGAIN TO REDO    B: DONE", 2, RGBA(255, 213, 79));
+    } else {
+        DrawText(40, 140, "STRETCH BOTH ARMS STRAIGHT OUT", 3, RGBA(255, 255, 255));
+        DrawText(40, 180, "IN FRONT AND PRESS BOTH TRIGGERS", 3, RGBA(255, 255, 255));
+        DrawText(40, 250, "HOLD BOTH TRIGGERS FOR HALF A SECOND", 2, RGBA(190, 210, 235));
+        const uint64_t now = GetTickCount64();
+        const float prog = calib_hold_since_ ? std::clamp(static_cast<float>(now - calib_hold_since_) / 500.0f, 0.0f, 1.0f) : 0.0f;
+        DrawRect(40, 300, kWidth - 80, 26, RGBA(24, 34, 52, 255));
+        DrawRect(40, 300, static_cast<int>((kWidth - 80) * prog), 26, RGBA(105, 240, 174, 255));
+        DrawRectOutline(40, 300, kWidth - 80, 26, 2, RGBA(56, 130, 210, 255));
+        if (calib_failed_) {
+            DrawText(40, 350, "COULDN'T MEASURE - STRETCH BOTH ARMS OUT EVENLY", 2, RGBA(255, 138, 128));
+        }
+        std::snprintf(line, sizeof(line), "CURRENT: ARM SCALE %.2f   SHOULDER WIDTH %.2f M%s",
+                      cfg.arm_length_scale, cfg.shoulder_width, cfg.arm_length_calibrated ? "  (CALIBRATED)" : "");
+        DrawText(40, 400, line, 2, RGBA(160, 185, 215));
+        DrawText(40, 450, "B: CANCEL", 2, RGBA(255, 213, 79));
+    }
+    return pixels_.data();
+}
+
 const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, const char* state_label) {
+    if (page_ == 2) return RenderArmCalibration(cfg);
     DrawRect(0, 0, kWidth, kHeight, RGBA(10, 14, 22, 240));
     DrawRectOutline(0, 0, kWidth, kHeight, 4, RGBA(56, 152, 255, 255));
 
@@ -724,11 +869,14 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
     const char* mode_txt = gameplay_vr_active ? "STEREO VR" : "2D CINEMA";
     DrawText(kWidth - 155, 18, mode_txt, 2, gameplay_vr_active ? RGBA(105, 240, 174) : RGBA(255, 213, 79));
 
-    const MenuEntry* entries = (page_ == 0) ? kMainEntries : kAdvEntries;
-    const int count = (page_ == 0) ? kMainCount : kAdvCount;
-    const int vis_rows = (page_ == 0) ? kMainCount : kAdvVisibleRows;
+    MenuEntry main_view[kMainCount]{};
+    const int main_count = BuildMainView(cfg, main_view);
+    const MenuEntry* entries = (page_ == 0) ? main_view : kAdvEntries;
+    const int count = (page_ == 0) ? main_count : kAdvCount;
+    const int vis_rows = (page_ == 0) ? main_count : kAdvVisibleRows;
+    const int row_h_main = (main_count > 10) ? 42 : 46;
     const int start_y = 66;
-    const int row_h = (page_ == 0) ? 46 : 31;
+    const int row_h = (page_ == 0) ? row_h_main : 31;
 
     const int max_top = std::max(0, count - vis_rows);
     scroll_top_ = std::clamp(scroll_top_, 0, max_top);
@@ -790,6 +938,10 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_MAIN_CONTROLS:
                 std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.grab_bars ? "GRAB BARS" : "STANDARD");
                 val_col = RGBA(130, 210, 255);
+                break;
+            case ITEM_MAIN_CALIB_ARMS:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.arm_length_calibrated ? "[ PRESS A ] DONE" : "[ PRESS A ]");
+                val_col = RGBA(105, 240, 174);
                 break;
             case ITEM_MAIN_ARMS:
                 std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.arm_mode == 0 ? "FREE MOVEMENT" : "STATIC");

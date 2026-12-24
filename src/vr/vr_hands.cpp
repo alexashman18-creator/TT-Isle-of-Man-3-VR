@@ -677,7 +677,8 @@ void VrHandsRenderer::RenderToEye(ID3D11RenderTargetView* eye_rtv,
     static bool s_logged_draw = false;
     if (!s_logged_draw) {
         s_logged_draw = true;
-        Log::Line("[hands] First 3D free-arms draw (L=%d R=%d arms=%d)", valid[0] ? 1 : 0, valid[1] ? 1 : 0, params.arms_visible ? 1 : 0);
+        Log::Line("[hands] First 3D free-arms draw (L=%d R=%d arms=%d headPose=%d armMeshes=%d)", valid[0] ? 1 : 0, valid[1] ? 1 : 0,
+                  params.arms_visible ? 1 : 0, params.head_pose_valid ? 1 : 0, (arm_vb_[0] && arm_vb_[1]) ? 1 : 0);
     }
     context_->VSSetConstantBuffers(0, 1, &cb_);
     context_->PSSetConstantBuffers(0, 1, &cb_);

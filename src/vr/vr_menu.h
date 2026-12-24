@@ -15,6 +15,8 @@ struct VrMenuActions {
     bool recenter_requested = false;
     bool config_changed = false;
     bool save_requested = false;
+    bool arm_calib_saved = false;   // manual arm calibration finished: persist cfg to TT3VR.ini
+    bool arm_calib_haptic = false;  // manual arm calibration finished: short confirm pulse
 };
 
 class VrMenu {
@@ -37,6 +39,10 @@ public:
 
     void SetStatusMessage(const char* msg);
 
+    // Latest HMD pose (OpenXR LOCAL space) for manual arm-length calibration.
+    void SetHeadPose(const XrPosef& head, bool valid) { head_pose_ = head; head_pose_valid_ = valid; }
+    bool IsArmCalibrating() const { return open_ && page_ == 2; }
+
 private:
     void DrawRect(int x, int y, int w, int h, uint32_t color);
     void DrawRectOutline(int x, int y, int w, int h, int t, uint32_t color);
@@ -51,6 +57,18 @@ private:
     bool changed_since_open_ = false;
 
     XrPosef overlay_pose_{};
+    XrPosef head_pose_{};
+    bool head_pose_valid_ = false;
+
+    // Manual arm calibration (page 2)
+    uint64_t calib_hold_since_ = 0;
+    bool calib_done_ = false;
+    bool calib_wait_release_ = false;
+    bool calib_failed_ = false;
+    float calib_len_ = 0.0f;
+    float calib_width_ = 0.0f;
+    float calib_scale_ = 0.0f;
+    const uint32_t* RenderArmCalibration(const VrConfig& cfg);
     std::vector<uint32_t> pixels_;
     std::string status_msg_;
     uint64_t status_expire_tick_ = 0;

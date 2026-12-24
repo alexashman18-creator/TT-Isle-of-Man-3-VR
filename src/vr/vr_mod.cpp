@@ -202,6 +202,7 @@ std::atomic<int> g_detect_loading_active{-1};
 std::atomic<bool> g_detect_in_race_level{false};
 std::atomic<bool> g_post_switch_reinit_done{false};
 std::atomic<bool> g_pending_render_scale_change{false};
+ULONGLONG g_arm_calib_pulse_until = 0;
 std::atomic<std::uint64_t> g_vr_enable_frame{0};
 constexpr std::uint64_t kPostResetSettleFrames = 8;
 constexpr std::uint64_t kPostVrEnableDualSettleFrames = 3;
@@ -2070,7 +2071,21 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             g_prev_stick_combo = stick_combo;
 
             if (g_menu.IsOpen()) {
+                if (views_ok) {
+                    XrPosef menu_head{};
+                    menu_head.position = {0.5f * (views[0].pose.position.x + views[1].pose.position.x),
+                                          0.5f * (views[0].pose.position.y + views[1].pose.position.y),
+                                          0.5f * (views[0].pose.position.z + views[1].pose.position.z)};
+                    menu_head.orientation = views[0].pose.orientation;
+                    g_menu.SetHeadPose(menu_head, views[0].valid && views[1].valid);
+                }
                 const VrMenuActions ma = g_menu.Update(ctrl, g_cfg);
+                if (ma.arm_calib_saved) {
+                    SaveVrConfig(g_exe_dir + L"\\TT3VR.ini", g_cfg);
+                    Log::Line("[arms] Arms calibrated: saved ArmLengthScale=%.2f ShoulderWidth=%.2f to TT3VR.ini",
+                              g_cfg.arm_length_scale, g_cfg.shoulder_width);
+                }
+                if (ma.arm_calib_haptic) g_arm_calib_pulse_until = GetTickCount64() + 220;
                 if (ma.recenter_requested) {
                     g_recenter_requested.store(true);
                     g_focus_requested.store(true);
@@ -2139,6 +2154,10 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             g_haptics.Update(dt_sec, !use_cinema, g_last_bike_world, g_has_bike_world,
                              g_input.LastThrottle(), g_input.LastBrake(),
                              x_left, x_right, g_cfg, h_left, h_right);
+            if (GetTickCount64() < g_arm_calib_pulse_until) {
+                h_left = std::max(h_left, 0.6f);
+                h_right = std::max(h_right, 0.6f);
+            }
             g_xr.SetHapticRumble(h_left, h_right);
 
             // Feature 4: Dynamic speed/turn comfort vignette
@@ -2203,7 +2222,8 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                 hands_params.shoulder_width = g_cfg.shoulder_width;
                 hands_params.shoulder_drop = g_cfg.shoulder_drop;
                 hands_params.shoulder_back = g_cfg.shoulder_back;
-                hands_params.arm_length_scale = g_cfg.arm_length_scale * grab_state.arm_calib_scale;
+                // Manual calibration wins; the hand-span auto estimate is only a fallback when never calibrated.
+                hands_params.arm_length_scale = g_cfg.arm_length_scale * (g_cfg.arm_length_calibrated ? 1.0f : grab_state.arm_calib_scale);
                 if (views_ok) {
                     hands_params.head_pose.position = {0.5f * (views[0].pose.position.x + views[1].pose.position.x),
                                                        0.5f * (views[0].pose.position.y + views[1].pose.position.y),

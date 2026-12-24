@@ -123,6 +123,7 @@ constexpr const char* kDefaultVrIni =
     "TwistBrakeStrength=1.00\r\n"
     "TwistBrakeCurve=1.00\r\n"
     "HideRiderArmsExtra=0\r\n"
+    "ArmLengthCalibrated=0\r\n"
     "\r\n"
     "[Comfort]\r\n"
     "BikeSmoothing=1\r\n"
@@ -341,6 +342,8 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     }
     c.hide_rider_arms_extra = ReadIntHexOrDec(L"Arms", L"HideRiderArmsExtra", 0, p) != 0;
     AppendIfMissing(L"Arms", L"HideRiderArmsExtra", L"0", p);
+    c.arm_length_calibrated = ReadIntHexOrDec(L"Arms", L"ArmLengthCalibrated", 0, p) != 0;
+    AppendIfMissing(L"Arms", L"ArmLengthCalibrated", L"0", p);
     c.grab_bars = ReadIntHexOrDec(L"Arms", L"GrabBars", 0, p) != 0;
     AppendIfMissing(L"Arms", L"GrabBars", L"0", p);
     c.grab_radius = std::clamp(ReadFloat(L"Arms", L"GrabRadius", 0.15f, p), 0.05f, 0.40f);
@@ -475,6 +478,7 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteFloat(L"Arms", L"TwistBrakeStrength", c.twist_brake_strength, p);
     WriteFloat(L"Arms", L"TwistBrakeCurve", c.twist_brake_curve, p);
     WriteInt(L"Arms", L"HideRiderArmsExtra", c.hide_rider_arms_extra ? 1 : 0, p);
+    WriteInt(L"Arms", L"ArmLengthCalibrated", c.arm_length_calibrated ? 1 : 0, p);
 
     WriteFloat(L"Comfort", L"HorizonLock", c.horizon_lock, p);
     WriteFloat(L"Comfort", L"VignetteStrength", c.vignette_strength, p);

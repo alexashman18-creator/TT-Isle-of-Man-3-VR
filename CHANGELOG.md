@@ -9,6 +9,10 @@ All notable changes to TT3 VR are listed here.
 - Main VR menu **Arms** toggle switches cleanly between **Static** (default: game hands on handlebars, standard gamepad) and **Free movement** (1:1 Touch controller hands + IK arms visible in all views, grab the bars to steer while keeping stick/trigger controls active).
 - Short-click **L3** cycles camera view (`RB`), hold **L3** opens the in-game Map (`BACK`), and **L3+R3** opens the VR menu.
 
+### Added
+- **Calibrate arms** on the main VR menu (shown while Arms = Free movement): stretch both arms straight out in front and hold both triggers for 0.5 s. The mod measures shoulder-to-wrist distance from shoulders estimated from the headset, sets the arm length (upper arm / forearm stay in the 28:26 split) and shoulder width, saves them to TT3VR.ini (ArmLengthCalibrated=1), and confirms with a haptic pulse and "Arms calibrated". Hold both triggers again to redo, B to cancel or finish. The older hand-span auto estimate is now only used when arms were never calibrated manually.
+
+
 ## [0.4.0-arms] - detachable arms and grabbable handlebars
 
 ### Added
