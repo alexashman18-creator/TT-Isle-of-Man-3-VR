@@ -120,6 +120,7 @@ public:
                                    const HudQuadLayerParams* hud_layer = nullptr,
                                    const HandsRenderParams* hands_params = nullptr);
     void RecordDualCpuTimings(double eye0_ms, double eye1_ms);
+    void MarkDualEye0GpuEnd();
 
     // Latest predicted poses/FOVs for the next game frame.
     bool GetLatestViews(EyePoseState out_views[2]) const;
@@ -264,7 +265,7 @@ private:
     uint32_t hud_h_ = 0;
 
     // Dedicated 16:9 cinema quad swapchain (menus, logos, intros, replays)
-    bool cinema_crop_16x9_ = true;
+    bool cinema_crop_16x9_ = false;
     static constexpr uint32_t kCinemaWidth = 1920;
     static constexpr uint32_t kCinemaHeight = 1080;
     XrSwapchain cinema_sc_ = XR_NULL_HANDLE;
@@ -357,10 +358,12 @@ private:
     struct PerfQuerySlot {
         ID3D11Query* disjoint = nullptr;
         ID3D11Query* ts_frame_start = nullptr;
+        ID3D11Query* ts_eye0_end = nullptr;
         ID3D11Query* ts_blit_start = nullptr;
         ID3D11Query* ts_blit_end = nullptr;
         bool active = false;
         bool completed = false;
+        bool has_eye0_end = false;
     };
     PerfQuerySlot perf_q_[kPerfQueryCount]{};
     bool perf_queries_ready_ = false;

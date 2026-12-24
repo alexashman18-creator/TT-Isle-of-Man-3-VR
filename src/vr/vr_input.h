@@ -19,6 +19,7 @@ public:
     // Drops all virtual Quest controller state so the XInput hook passes the real
     // gamepad through unchanged (used while there is no OpenXR session).
     void ReleaseVirtualPad();
+    void NotifyMenuToggled();
 
     // Called every frame with fresh Quest 3 controller state, HMD relative pose, and recenter yaw inverse.
     void UpdateFrame(const XrControllerState& ctrl,

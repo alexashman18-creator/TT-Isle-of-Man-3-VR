@@ -876,6 +876,7 @@ bool OpenXrD3D11::EnsurePerfQueries() {
     for (int i = 0; i < kPerfQueryCount; ++i) {
         if (FAILED(device_->CreateQuery(&qd_disjoint, &perf_q_[i].disjoint))
             || FAILED(device_->CreateQuery(&qd_ts, &perf_q_[i].ts_frame_start))
+            || FAILED(device_->CreateQuery(&qd_ts, &perf_q_[i].ts_eye0_end))
             || FAILED(device_->CreateQuery(&qd_ts, &perf_q_[i].ts_blit_start))
             || FAILED(device_->CreateQuery(&qd_ts, &perf_q_[i].ts_blit_end))) {
             ReleasePerfQueries();
@@ -893,12 +894,21 @@ void OpenXrD3D11::ReleasePerfQueries() {
     for (int i = 0; i < kPerfQueryCount; ++i) {
         SafeRelease(perf_q_[i].disjoint);
         SafeRelease(perf_q_[i].ts_frame_start);
+        SafeRelease(perf_q_[i].ts_eye0_end);
         SafeRelease(perf_q_[i].ts_blit_start);
         SafeRelease(perf_q_[i].ts_blit_end);
         perf_q_[i].active = false;
         perf_q_[i].completed = false;
     }
     perf_queries_ready_ = false;
+}
+
+void OpenXrD3D11::MarkDualEye0GpuEnd() {
+    if (!perf_queries_ready_ || !context_) return;
+    if (perf_q_[perf_q_cur_].active && perf_q_[perf_q_cur_].ts_eye0_end) {
+        context_->End(perf_q_[perf_q_cur_].ts_eye0_end);
+        perf_q_[perf_q_cur_].has_eye0_end = true;
+    }
 }
 
 void OpenXrD3D11::RecordDualCpuTimings(double eye0_ms, double eye1_ms) {
@@ -2037,26 +2047,36 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
     // Poll oldest completed GPU timestamp query (non-blocking) and start next frame's GPU query
     double sampled_gpu_game_ms = -1.0;
     double sampled_gpu_blit_ms = -1.0;
+    double sampled_gpu_eye0_ms = -1.0;
+    double sampled_gpu_eye1_ms = -1.0;
     if (perf_queries_ready_) {
         const int read_idx = (perf_q_cur_ + 1) % kPerfQueryCount;
         if (perf_q_[read_idx].completed) {
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
-            UINT64 t0 = 0, t1 = 0, t2 = 0;
+            UINT64 t0 = 0, te0 = 0, t1 = 0, t2 = 0;
+            const bool want_e0 = perf_q_[read_idx].has_eye0_end;
             if (context_->GetData(perf_q_[read_idx].disjoint, &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK
                 && context_->GetData(perf_q_[read_idx].ts_frame_start, &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK
+                && (!want_e0 || context_->GetData(perf_q_[read_idx].ts_eye0_end, &te0, sizeof(te0), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK)
                 && context_->GetData(perf_q_[read_idx].ts_blit_start, &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK
                 && context_->GetData(perf_q_[read_idx].ts_blit_end, &t2, sizeof(t2), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
                 perf_q_[read_idx].completed = false;
+                perf_q_[read_idx].has_eye0_end = false;
                 if (!dj.Disjoint && dj.Frequency > 0 && t1 >= t0 && t2 >= t1) {
                     const double inv_freq_ms = 1000.0 / static_cast<double>(dj.Frequency);
                     sampled_gpu_game_ms = static_cast<double>(t1 - t0) * inv_freq_ms;
                     sampled_gpu_blit_ms = static_cast<double>(t2 - t1) * inv_freq_ms;
+                    if (want_e0 && te0 >= t0 && t1 >= te0) {
+                        sampled_gpu_eye0_ms = static_cast<double>(te0 - t0) * inv_freq_ms;
+                        sampled_gpu_eye1_ms = static_cast<double>(t1 - te0) * inv_freq_ms;
+                    }
                 }
             }
         }
         perf_q_cur_ = (perf_q_cur_ + 1) % kPerfQueryCount;
         if (!perf_q_[perf_q_cur_].active) {
             perf_q_[perf_q_cur_].completed = false;
+            perf_q_[perf_q_cur_].has_eye0_end = false;
             context_->Begin(perf_q_[perf_q_cur_].disjoint);
             context_->End(perf_q_[perf_q_cur_].ts_frame_start);
             perf_q_[perf_q_cur_].active = true;
@@ -2066,8 +2086,9 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
     {
         static double acc_wait = 0.0, acc_submit = 0.0, acc_period = 0.0, acc_cpu = 0.0;
         static double acc_gpu_game = 0.0, acc_gpu_blit = 0.0;
+        static double acc_gpu_eye0 = 0.0, acc_gpu_eye1 = 0.0;
         static double acc_eye0 = 0.0, acc_eye1 = 0.0;
-        static int acc_n = 0, acc_gpu_n = 0, acc_dual_n = 0;
+        static int acc_n = 0, acc_gpu_n = 0, acc_gpu_dual_n = 0, acc_dual_n = 0;
         static ULONGLONG last_perf_log = 0;
         static LARGE_INTEGER prev_present_end{};
 
@@ -2088,6 +2109,11 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
             acc_gpu_blit += sampled_gpu_blit_ms;
             ++acc_gpu_n;
         }
+        if (sampled_gpu_eye0_ms >= 0.0 && sampled_gpu_eye1_ms >= 0.0) {
+            acc_gpu_eye0 += sampled_gpu_eye0_ms;
+            acc_gpu_eye1 += sampled_gpu_eye1_ms;
+            ++acc_gpu_dual_n;
+        }
         if (has_dual_cpu_ms_) {
             acc_eye0 += last_eye0_cpu_ms_;
             acc_eye1 += last_eye1_cpu_ms_;
@@ -2104,10 +2130,12 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
             const double avg_gpu_game = (acc_gpu_n > 0) ? (acc_gpu_game / acc_gpu_n) : -1.0;
             const double avg_gpu_blit = (acc_gpu_n > 0) ? (acc_gpu_blit / acc_gpu_n) : -1.0;
             if (acc_dual_n > 0) {
-                Log::Line("[perf] mode=%s submits=%d (%.1f/s) cpuFrame=%.2f ms (eye0=%.2f eye1=%.2f) gpuGame=%.2f ms gpuBlit=%.2f ms xrWait=%.2f ms submit=%.2f ms display=%.2f ms (%.1f Hz)",
+                const double avg_ge0 = (acc_gpu_dual_n > 0) ? (acc_gpu_eye0 / acc_gpu_dual_n) : -1.0;
+                const double avg_ge1 = (acc_gpu_dual_n > 0) ? (acc_gpu_eye1 / acc_gpu_dual_n) : -1.0;
+                Log::Line("[perf] mode=%s submits=%d (%.1f/s) cpuFrame=%.2f ms (eye0=%.2f eye1=%.2f) gpuGame=%.2f ms (gpuEye0=%.2f gpuEye1=%.2f) gpuBlit=%.2f ms xrWait=%.2f ms submit=%.2f ms display=%.2f ms (%.1f Hz)",
                           mode_str, acc_n, fps, acc_cpu / acc_n,
                           acc_eye0 / acc_dual_n, acc_eye1 / acc_dual_n,
-                          avg_gpu_game, avg_gpu_blit,
+                          avg_gpu_game, avg_ge0, avg_ge1, avg_gpu_blit,
                           acc_wait / acc_n, acc_submit / acc_n,
                           acc_period / acc_n,
                           (acc_period > 0.0) ? 1000.0 * acc_n / acc_period : 0.0);
@@ -2120,8 +2148,8 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
                           (acc_period > 0.0) ? 1000.0 * acc_n / acc_period : 0.0);
             }
             acc_wait = acc_submit = acc_period = acc_cpu = 0.0;
-            acc_gpu_game = acc_gpu_blit = acc_eye0 = acc_eye1 = 0.0;
-            acc_n = acc_gpu_n = acc_dual_n = 0;
+            acc_gpu_game = acc_gpu_blit = acc_gpu_eye0 = acc_gpu_eye1 = acc_eye0 = acc_eye1 = 0.0;
+            acc_n = acc_gpu_n = acc_gpu_dual_n = acc_dual_n = 0;
             last_perf_log = now_tick;
         }
     }

@@ -205,7 +205,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
         std::string cr = ReadStr(L"VR", L"CinemaResolution", "vr", p);
         for (auto& ch : cr) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         c.cinema_resolution = (cr == "desktop") ? 1 : 0;
-        std::string cf = ReadStr(L"VR", L"CinemaFit", "crop", p);
+        std::string cf = ReadStr(L"VR", L"CinemaFit", "aspect", p);
         for (auto& ch : cf) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         c.cinema_fit = (cf == "aspect") ? 1 : 0;
     }

@@ -334,6 +334,7 @@ void PollHotkeys() {
             g_xr.GetLatestViews(views);
         }
         g_menu.Toggle(views);
+        g_input.NotifyMenuToggled();
         Log::Line("[menu] VR Settings Menu -> %s (hotkey F8)", g_menu.IsOpen() ? "OPEN" : "CLOSED");
     }
     g_prev_recenter = rec;
@@ -604,6 +605,7 @@ bool DetectGameplayState(const char*& out_reason) {
     if (d.gui_paused > 0) fail("game_paused");
     if (d.time_factor >= 0.0f && d.time_factor <= 0.001f) fail("time_paused");
     if (d.ux_selection != 0) fail("ux_menu_open");
+    if (d.ux_screen != 0) fail("ux_screen_open");
     if (d.app_paused > 0) fail("app_paused");
     if (d.loading_active > 0) fail("loading_screen");
     if (g_cfg.auto_switch_menu_blocks_vr && d.cur_menu != 0) fail("menu_open");
@@ -1001,12 +1003,13 @@ void __fastcall HudRendererRenderDetour(void* self, void* rt, void* list, void* 
                                         void* ctx, const void* cam_desc, int flags, bool b);
 
 void SyncFeatureHooks(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
-    // 1. NVAPI VRS Foveated Rendering (held off when kAllowUnsafeMidFrameD3D=false to avoid
-    // racing NVIDIA's D3D11 driver worker threads during PlayAll deferred command recording).
-    static bool s_logged_midframe_vrs_off = false;
-    if (!kAllowUnsafeMidFrameD3D && g_cfg.foveated_mode > 0 && !s_logged_midframe_vrs_off) {
-        s_logged_midframe_vrs_off = true;
-        Log::Line("[foveated] Mid-frame VRS hook held off for D3D11 driver thread safety");
+    // 1. NVAPI VRS Foveated Rendering: initialize NVAPI VRS so we can bind it per-eye ONLY at
+    // clean DeferredRenderLoop boundaries under VideoDeviceDX11::LockContext (no mid-graph hooks).
+    if (g_cfg.foveated_mode > 0 && !g_foveated_init_attempted && dev) {
+        g_foveated_init_attempted = true;
+        if (g_foveated.Initialize(dev)) {
+            Log::Line("[foveated] Safe boundary NVAPI VRS ready (mode=%d; bound per-eye under LockContext)", g_cfg.foveated_mode);
+        }
     }
     const bool want_vrs = kAllowUnsafeMidFrameD3D && (g_cfg.foveated_mode > 0);
     if (want_vrs && !g_vrs_hooks_enabled && g_game_base != 0) {
@@ -1353,6 +1356,26 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
     }
 }
 
+void ApplyVrsUnderLock(int eye, const XrFovf& fov) {
+    if (!g_foveated.IsAvailable() || g_cfg.foveated_mode <= 0 || !g_xr.Context()) return;
+    const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
+    const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
+    void* vdev = g_get_video_device ? g_get_video_device() : nullptr;
+    const bool locked = (vdev != nullptr && g_dx11_lock_context != nullptr && g_dx11_unlock_context != nullptr);
+    if (locked) g_dx11_lock_context(vdev);
+    g_foveated.BeginScenePass(g_xr.Context(), eye, bw, bh, fov, g_cfg.foveated_mode, g_cfg.foveated_inner_radius);
+    if (locked) g_dx11_unlock_context(vdev);
+}
+
+void DisableVrsUnderLock() {
+    if (!g_foveated.IsActive() || !g_xr.Context()) return;
+    void* vdev = g_get_video_device ? g_get_video_device() : nullptr;
+    const bool locked = (vdev != nullptr && g_dx11_lock_context != nullptr && g_dx11_unlock_context != nullptr);
+    if (locked) g_dx11_lock_context(vdev);
+    g_foveated.EndScenePass(g_xr.Context());
+    if (locked) g_dx11_unlock_context(vdev);
+}
+
 void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_desc) {
     const int trace_n = g_xr.IsSessionRunning() ? g_trace_drl_n.fetch_add(1) : 99;
     if (trace_n < 5) {
@@ -1410,6 +1433,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     QueryPerformanceCounter(&t0);
 
     // Pass 0: Render Left Eye (ViewContext[0] already set to Eye 0 in InitFromCameraDetour)
+    ApplyVrsUnderLock(0, g_dual_views[0].fov);
     t_in_drl_pass = true;
     t_current_eye = 0;
     g_orig_drl_render(render_loop, render_desc);
@@ -1438,10 +1462,16 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
         void* vdev = g_get_video_device ? g_get_video_device() : nullptr;
         const bool locked = (vdev != nullptr && g_dx11_lock_context != nullptr && g_dx11_unlock_context != nullptr);
         if (locked) g_dx11_lock_context(vdev);
+        g_xr.MarkDualEye0GpuEnd();
         ID3D11Texture2D* bb = nullptr;
         if (SUCCEEDED(g_active_swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) && bb) {
             captured = g_xr.CaptureLeftEye(bb);
             bb->Release();
+        }
+        if (captured && g_foveated.IsAvailable() && g_cfg.foveated_mode > 0 && g_xr.Context()) {
+            const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
+            const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
+            g_foveated.BeginScenePass(g_xr.Context(), 1, bw, bh, g_dual_views[1].fov, g_cfg.foveated_mode, g_cfg.foveated_inner_radius);
         }
         if (locked) g_dx11_unlock_context(vdev);
     }
@@ -1693,6 +1723,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             const bool stick_combo = ctrl.left_stick_click && ctrl.right_stick_click;
             if (stick_combo && !g_prev_stick_combo) {
                 g_menu.Toggle(views_ok ? views : nullptr);
+                g_input.NotifyMenuToggled();
                 Log::Line("[menu] VR Settings Menu -> %s (L3+R3)", g_menu.IsOpen() ? "OPEN" : "CLOSED");
             }
             g_prev_stick_combo = stick_combo;
@@ -1946,9 +1977,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                         }
                     }
                 }
-                if (g_foveated.IsActive() && g_xr.Context()) {
-                    g_foveated.EndScenePass(g_xr.Context());  // never blit with VRS bound
-                }
+                DisableVrsUnderLock();  // never blit/sharpen with VRS bound
                 const bool submit_dual = (!use_cinema && g_cfg.stereo_mode == 1 && g_dual_left_captured && DualStereoSettled());
                 if (trace_p < 5) {
                     Log::Line("[trace] Present#%d submitting (dual=%d cinema=%d hud=%d hands=%d)",

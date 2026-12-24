@@ -56,6 +56,9 @@ MappedButtons g_btn_map{};
 XINPUT_GAMEPAD g_virtual_pad{};
 bool g_ctrl_active = false;
 bool g_suppress_game = false;
+ULONGLONG g_menu_swallow_until = 0;
+bool g_wait_sticks_released = false;
+ULONGLONG g_l3_down_since = 0;
 DWORD g_packet_num = 1;
 
 // Steering calibration
@@ -420,6 +423,16 @@ void VrInput::CalibrateNeutral(const Quat& hmd_rel_q,
               g_lean_ref_roll_deg, g_bar_ref_roll_deg, g_bar_ref_twist_deg);
 }
 
+void VrInput::NotifyMenuToggled() {
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    g_menu_swallow_until = GetTickCount64() + 500;
+    g_wait_sticks_released = true;
+    g_l3_down_since = 0;
+    g_suppress_game = true;
+    g_virtual_pad.wButtons = 0;
+    ++g_packet_num;
+}
+
 void VrInput::ReleaseVirtualPad() {
     std::lock_guard<std::mutex> lk(g_input_mutex);
     g_ctrl_active = false;
@@ -436,7 +449,17 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
                           bool suppress_game_input,
                           bool riding) {
     std::lock_guard<std::mutex> lk(g_input_mutex);
-    g_suppress_game = suppress_game_input;
+    const ULONGLONG now_in = GetTickCount64();
+    if (!ctrl.left_stick_click && !ctrl.right_stick_click) {
+        g_wait_sticks_released = false;
+    }
+    if (ctrl.left_stick_click && !ctrl.right_stick_click) {
+        if (g_l3_down_since == 0) g_l3_down_since = now_in;
+    } else {
+        g_l3_down_since = 0;
+    }
+    const bool swallow_active = suppress_game_input || (now_in < g_menu_swallow_until);
+    g_suppress_game = swallow_active;
     g_ctrl_active = ctrl.active;
 
     XINPUT_GAMEPAD pad{};
@@ -730,8 +753,12 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
         if (ctrl.right_grip >= g_in_cfg.grip_threshold) btns |= g_btn_map.right_grip;
     }
     if (ctrl.btn_menu) btns |= g_btn_map.menu;
-    if (ctrl.left_stick_click && !(grab_enabled && g_in_cfg.grab_rear_brake == "L3")) btns |= g_btn_map.l3;
-    if (ctrl.right_stick_click && !(grab_enabled && g_in_cfg.grab_rear_brake == "R3")) btns |= g_btn_map.r3;
+    const bool stick_chord = ctrl.left_stick_click && ctrl.right_stick_click;
+    const bool allow_sticks = !swallow_active && !g_wait_sticks_released && !stick_chord;
+    const bool l3_debounced = ctrl.left_stick_click && g_l3_down_since != 0 && (now_in - g_l3_down_since) >= 120;
+    if (allow_sticks && l3_debounced && !(grab_enabled && g_in_cfg.grab_rear_brake == "L3")) btns |= g_btn_map.l3;
+    if (allow_sticks && ctrl.right_stick_click && !(grab_enabled && g_in_cfg.grab_rear_brake == "R3")) btns |= g_btn_map.r3;
+    if (swallow_active) btns = 0;
     pad.wButtons = btns;
 
     if (std::memcmp(&pad, &g_virtual_pad, sizeof(pad)) != 0) {

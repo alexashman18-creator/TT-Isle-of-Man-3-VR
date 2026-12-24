@@ -30,7 +30,7 @@ struct VrConfig {
     // mid-game; cinema shows the centre 16:9 band. 1 = desktop: desktop size in cinema and a runtime
     // resize when VR starts (4a704df behaviour) - that resize crashed on 23 Dec.
     int cinema_resolution = 0;
-    int cinema_fit = 0;                  // CinemaFit: 0 = crop (centre 16:9 band), 1 = aspect (whole frame, pillarboxed)
+    int cinema_fit = 1;                  // CinemaFit: 1 = aspect (default: whole frame pillarboxed, no cut-off), 0 = crop
     float render_scale = 1.0f;
     int render_width = 0;
     int render_height = 0;
