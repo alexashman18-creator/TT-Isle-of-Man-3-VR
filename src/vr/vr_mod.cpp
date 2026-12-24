@@ -55,6 +55,7 @@ using HudRendererRenderFn = void(__fastcall*)(void*, void*, void*, void*, void*,
 using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
 using KtuGetPlayerFn = void*(__fastcall*)(void*, int);
 using ActorGetWorldMatrixFn = const float*(__fastcall*)(void*);
+using AaCvarUpdateValueFn = void(__fastcall*)(void*, std::uint16_t, std::uint8_t);
 
 DoUpdateFn g_orig_do_update = nullptr;
 InitFromCameraFn g_orig_init_from_camera = nullptr;
@@ -79,6 +80,7 @@ IDXGISwapChain* g_active_swapchain = nullptr;
 RenderGBufferFn g_orig_render_gbuffer = nullptr;
 KtuGetPlayerFn g_ktu_get_player = nullptr;
 ActorGetWorldMatrixFn g_actor_get_world_matrix = nullptr;
+AaCvarUpdateValueFn g_aa_cvar_update_value = nullptr;
 std::uintptr_t g_game_base = 0;
 std::atomic<int> g_trace_present_n{0};
 std::atomic<int> g_trace_drl_n{0};
@@ -212,16 +214,134 @@ std::atomic<int> g_last_seen_game_aa{-1};
 std::atomic<bool> g_detect_ux_menu_open{false};
 ULONGLONG g_last_game_aa_check_tick = 0;
 
+// One-shot per level load and post-reset AA transition through PlayAll's CVar::UpdateValue.
+// A raw write to view 0 (+0x88) leaves view 1 (+0x98) stale and skips the CVar change listeners,
+// so the startup FXAA_TAA pipeline never rebuilds until the user toggles AA in the game menu.
+std::atomic<bool> g_aa_level_applied{false};
+std::atomic<bool> g_aa_need_post_reset_reapply{false};
+std::atomic<int> g_aa_transition_step{0};   // 0=idle, 1=bounced, waiting to apply desired
+std::uint64_t g_aa_transition_step2_frame = 0;
+constexpr std::uint64_t kAaTransitionDelayFrames = 4;
+
 const char* GameAaName(int mode) {
     static const char* kNames[4] = {"Off", "FXAA", "TAA", "FXAA_TAA"};
     return kNames[std::clamp(mode, 0, 3)];
 }
 
+bool ApplyGameAntiAliasingValue(int target) {
+    if (!g_game_base || !g_offsets.aa_cvar_value_rva || g_offsets.aa_cvar_value_rva < 0x88u) return false;
+    target = std::clamp(target, 0, 3);
+
+    const std::uintptr_t cvar_addr = g_game_base + g_offsets.aa_cvar_value_rva - 0x88u;
+    const std::uintptr_t v0_addr   = cvar_addr + 0x88u;
+    const std::uintptr_t v1_addr   = cvar_addr + 0x98u;
+    const std::uintptr_t clamp_addr = cvar_addr + 0xA8u;
+    const std::uintptr_t user_addr  = cvar_addr + 0xB8u;
+    const std::uintptr_t cap0_addr  = cvar_addr + 0xC8u;
+    const std::uintptr_t cap1_addr  = cvar_addr + 0xD8u;
+    const std::uintptr_t ovr0_addr  = cvar_addr + 0x120u;
+    const std::uintptr_t ovr1_addr  = cvar_addr + 0x121u;
+    const std::uintptr_t ovrg_addr  = cvar_addr + 0x122u;
+
+    std::int32_t from_v0 = -1;
+    if (!SafeRead(v0_addr, from_v0)) return false;
+
+    // Validate the CVar object vtable before invoking the game's UpdateValue setter.
+    bool setter_valid = false;
+    if (g_aa_cvar_update_value) {
+        std::uintptr_t vtable = 0;
+        std::uintptr_t v60 = 0;
+        if (SafeRead(cvar_addr, vtable) && vtable > 0x10000u && SafeRead(vtable + 0x60u, v60)
+            && v60 == reinterpret_cast<std::uintptr_t>(g_aa_cvar_update_value)) {
+            setter_valid = true;
+        }
+    }
+
+    if (setter_valid) {
+        SafeWrite(user_addr, static_cast<std::int32_t>(target));
+        std::int32_t clamp_cap = 0;
+        if (SafeRead(clamp_addr, clamp_cap) && clamp_cap < target) {
+            SafeWrite(clamp_addr, static_cast<std::int32_t>(target));
+        }
+        std::uint8_t flag = 0;
+        if (SafeRead(ovrg_addr, flag) && flag != 0) SafeWrite(ovrg_addr, static_cast<std::uint8_t>(0));
+        if (SafeRead(ovr0_addr, flag) && flag != 0) SafeWrite(ovr0_addr, static_cast<std::uint8_t>(0));
+        if (SafeRead(ovr1_addr, flag) && flag != 0) SafeWrite(ovr1_addr, static_cast<std::uint8_t>(0));
+
+        auto* cvar_ptr = reinterpret_cast<void*>(cvar_addr);
+        g_aa_cvar_update_value(cvar_ptr, 0, 1);
+        g_aa_cvar_update_value(cvar_ptr, 1, 1);
+
+        std::int32_t after_v0 = -1, after_v1 = -1;
+        SafeRead(v0_addr, after_v0);
+        SafeRead(v1_addr, after_v1);
+        if (after_v0 != target || after_v1 != target) {
+            std::int32_t cap0 = 0, cap1 = 0;
+            if (SafeRead(cap0_addr, cap0) && cap0 < target) SafeWrite(cap0_addr, static_cast<std::int32_t>(target));
+            if (SafeRead(cap1_addr, cap1) && cap1 < target) SafeWrite(cap1_addr, static_cast<std::int32_t>(target));
+            g_aa_cvar_update_value(cvar_ptr, 0, 1);
+            g_aa_cvar_update_value(cvar_ptr, 1, 1);
+        }
+        Log::Line("[aa] applied via game setter (views=2, from=%d to=%d)", from_v0, target);
+        return true;
+    }
+
+    const bool w0 = SafeWrite(v0_addr, static_cast<std::int32_t>(target));
+    const bool w1 = SafeWrite(v1_addr, static_cast<std::int32_t>(target));
+    SafeWrite(user_addr, static_cast<std::int32_t>(target));
+    if (w0 || w1) {
+        Log::Line("[aa] applied via raw write (views=2, from=%d to=%d)", from_v0, target);
+        return true;
+    }
+    return false;
+}
+
+void TickGameAntiAliasingTransition(bool rendered_3d) {
+    if (!g_features.aa_cvar_ok) return;
+    if (ResetBusy() || g_detect_loading_active.load() != 0 || g_detect_ux_menu_open.load() || !DualStereoSettled()) {
+        return;
+    }
+
+    const int step = g_aa_transition_step.load();
+    if (step == 1) {
+        if (g_frame_counter >= g_aa_transition_step2_frame) {
+            const int desired = std::clamp(g_desired_game_aa.load(), 0, 3);
+            if (ApplyGameAntiAliasingValue(desired)) {
+                g_last_seen_game_aa.store(desired);
+            }
+            g_aa_transition_step.store(0);
+            g_aa_level_applied.store(true);
+            g_aa_need_post_reset_reapply.store(false);
+        }
+        return;
+    }
+
+    if (!g_vr_camera_enabled.load() || !rendered_3d) return;
+
+    const bool reinit_ready = (!g_cfg.force_vr_resolution || g_cfg.cinema_resolution != 0 || g_post_switch_reinit_done.load());
+    const bool want_level_oneshot = g_detect_in_race_level.load() && reinit_ready && !g_aa_level_applied.load();
+    const bool want_post_reset = g_aa_need_post_reset_reapply.load() && (!g_detect_in_race_level.load() || reinit_ready);
+    if (!want_level_oneshot && !want_post_reset) return;
+
+    const int desired = std::clamp(g_desired_game_aa.load(), 0, 3);
+    const int bounce = (desired == 0) ? 1 : 0;
+    if (ApplyGameAntiAliasingValue(bounce)) {
+        g_last_seen_game_aa.store(bounce);
+        g_aa_transition_step.store(1);
+        g_aa_transition_step2_frame = g_frame_counter + kAaTransitionDelayFrames;
+    }
+}
+
 void EnsureGameAntiAliasing(const char* reason, bool allow_user_change) {
     if (!g_game_base || !g_offsets.aa_cvar_value_rva) return;
+    if (g_aa_transition_step.load() != 0) return;
+
     const std::uintptr_t addr = g_game_base + g_offsets.aa_cvar_value_rva;
+    const std::uintptr_t addr_v1 = addr + 0x10u;
     std::int32_t cur = -1;
     if (!SafeRead(addr, cur) || cur < 0 || cur > 3) return;
+    std::int32_t cur_v1 = cur;
+    SafeRead(addr_v1, cur_v1);
 
     const int prev_seen = g_last_seen_game_aa.exchange(cur);
     int desired = std::clamp(g_desired_game_aa.load(), 0, 3);
@@ -230,19 +350,24 @@ void EnsureGameAntiAliasing(const char* reason, bool allow_user_change) {
         // User changed AA inside the game's own options menu; respect their choice.
         g_desired_game_aa.store(cur);
         g_cfg.game_anti_aliasing = cur;
+        g_aa_level_applied.store(true);
+        g_aa_need_post_reset_reapply.store(false);
         Log::Line("[render] game AA changed in game menu: %d -> %d (%s)", prev_seen, cur, GameAaName(cur));
         return;
     }
 
-    if (cur != desired) {
-        if (SafeWrite(addr, static_cast<std::int32_t>(desired))) {
-            g_last_seen_game_aa.store(desired);
-            Log::Line("[render] game AA re-asserted %d -> %d (%s, %s)", cur, desired, GameAaName(desired), reason);
-            cur = desired;
-        }
-    }
     if (std::strcmp(reason, "post-reset") == 0) {
-        Log::Line("[render] game AA = %d (%s)", cur, GameAaName(cur));
+        Log::Line("[render] game AA = %d (v1=%d, %s); scheduled post-reset reapply", cur, cur_v1, GameAaName(cur));
+        return;
+    }
+
+    if (cur != desired || (!allow_user_change && cur_v1 != desired)) {
+        if (!ResetBusy() && g_detect_loading_active.load() == 0) {
+            if (ApplyGameAntiAliasingValue(desired)) {
+                g_last_seen_game_aa.store(desired);
+                Log::Line("[render] game AA re-asserted %d -> %d (%s, %s)", cur, desired, GameAaName(desired), reason);
+            }
+        }
     }
 }
 
@@ -286,6 +411,8 @@ int __fastcall Dx11DeviceResetWindowDetour(void* video_device, void* win32_windo
     Log::Line("[vr] PlayAll DeviceReset finished (frame=%llu); mod render passes held back for %llu frames",
               static_cast<unsigned long long>(g_frame_counter),
               static_cast<unsigned long long>(kPostResetSettleFrames));
+    g_aa_transition_step.store(0);
+    g_aa_need_post_reset_reapply.store(true);
     EnsureGameAntiAliasing("post-reset", false);
     return res;
 }
@@ -693,6 +820,8 @@ bool DetectGameplayState(const char*& out_reason) {
     if (d.cinema_level != 0 || d.loading_active > 0) {
         g_detect_in_race_level.store(false);
         g_post_switch_reinit_done.store(false);
+        g_aa_level_applied.store(false);
+        g_aa_transition_step.store(0);
     } else if (d.loading_active == 0 && d.gbuf_recent && d.drl_passes >= 30 && d.level_name[0] != '\0') {
         g_detect_in_race_level.store(true);
     }
@@ -1865,6 +1994,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             }
             UpdateAutoSwitch();
             UpdateAutoQualityAndSpeed();
+            TickGameAntiAliasingTransition(rendered_3d);
             {
                 const ULONGLONG now_aa = GetTickCount64();
                 if (now_aa - g_last_game_aa_check_tick >= 1000) {
@@ -2427,6 +2557,7 @@ DWORD WINAPI InitThread(LPVOID) {
     g_ux_manager_static = opt_addr(g_offsets.ux_manager_ptr_rva);
     g_ktu_get_player = g_offsets.ktu_get_player_rva ? reinterpret_cast<KtuGetPlayerFn>(base + g_offsets.ktu_get_player_rva) : nullptr;
     g_actor_get_world_matrix = g_offsets.actor_get_world_matrix_rva ? reinterpret_cast<ActorGetWorldMatrixFn>(base + g_offsets.actor_get_world_matrix_rva) : nullptr;
+    g_aa_cvar_update_value = g_offsets.aa_cvar_update_value_rva ? reinterpret_cast<AaCvarUpdateValueFn>(base + g_offsets.aa_cvar_update_value_rva) : nullptr;
 
     if (MH_Initialize() != MH_OK) {
         Log::Line("[hook] ERROR: MH_Initialize failed");

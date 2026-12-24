@@ -226,6 +226,7 @@ inline ResolvedFeatures VerifyOrResolveOffsets(HMODULE exe_mod, OffsetTable& off
     vc("deferred_render_gbuffer",  offsets.deferred_render_gbuffer_rva,      "48 8B C4 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 88 F9 FF FF 48 81");
     vc("ktu_get_player",           offsets.ktu_get_player_rva,               "48 83 EC 28 3B 91 EC 03 00 00 7C 07 33 C0 48 83 C4 28 C3 E8");
     vc("actor_get_world_matrix",   offsets.actor_get_world_matrix_rva,       "48 8B 41 70 48 63 48 50 48 8D 04 49 48 C1 E0 04 48 03 05 ?? ?? ?? ?? C3");
+    vc("aa_cvar_update_value",     offsets.aa_cvar_update_value_rva,         "48 89 5C 24 18 48 89 7C 24 20 41 54 41 56 41 57 48 83 EC 30 48 89 6C 24 50 45 0F B6 E0 48 89 74");
 
     // Key data globals (via RIP-relative instructions in .text)
     vd("aa_cvar_value",            offsets.aa_cvar_value_rva,                0x0018548Eu, 6, 10, "?? ?? ?? 44 89 25 ?? ?? ?? ?? 33 C9 48 89 05 ?? ?? ?? ?? 48 89 1D");
