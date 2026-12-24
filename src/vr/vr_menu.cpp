@@ -795,37 +795,194 @@ void VrMenu::DrawText(int x, int y, const char* text, int scale, uint32_t color)
     }
 }
 
+
+// ---- Arm calibration demo illustration (procedural, anti-aliased) ----
+struct Col { float r, g, b; };
+inline Col MkCol(uint8_t r, uint8_t g, uint8_t b) { return {static_cast<float>(r), static_cast<float>(g), static_cast<float>(b)}; }
+inline Col MixCol(Col a, Col b, float t) { t = std::clamp(t, 0.0f, 1.0f); return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t}; }
+
+void VrMenuPutPixel(uint32_t* px, int x, int y, Col c, float a) {
+    if (a <= 0.0f || x < 0 || y < 0 || x >= static_cast<int>(VrMenu::kWidth) || y >= static_cast<int>(VrMenu::kHeight)) return;
+    a = std::min(a, 1.0f);
+    uint32_t& d = px[static_cast<size_t>(y) * VrMenu::kWidth + x];
+    const float dr = static_cast<float>(d & 0xFF), dg = static_cast<float>((d >> 8) & 0xFF), db = static_cast<float>((d >> 16) & 0xFF);
+    const uint32_t r = static_cast<uint32_t>(dr + (c.r - dr) * a + 0.5f);
+    const uint32_t g = static_cast<uint32_t>(dg + (c.g - dg) * a + 0.5f);
+    const uint32_t b = static_cast<uint32_t>(db + (c.b - db) * a + 0.5f);
+    d = (d & 0xFF000000u) | r | (g << 8) | (b << 16);
+}
+
+// Signed-distance coverage helpers (1 px anti-aliased edge).
+inline float Cov(float sd) { return std::clamp(0.5f - sd, 0.0f, 1.0f); }
+
+void FillDisc(uint32_t* px, float cx, float cy, float r, Col c, float alpha = 1.0f) {
+    const int x0 = static_cast<int>(std::floor(cx - r - 1)), x1 = static_cast<int>(std::ceil(cx + r + 1));
+    const int y0 = static_cast<int>(std::floor(cy - r - 1)), y1 = static_cast<int>(std::ceil(cy + r + 1));
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+            VrMenuPutPixel(px, x, y, c, Cov(std::sqrt(dx * dx + dy * dy) - r) * alpha);
+        }
+}
+
+void Ring(uint32_t* px, float cx, float cy, float r, float t, Col c, float alpha = 1.0f) {
+    const int x0 = static_cast<int>(std::floor(cx - r - t - 1)), x1 = static_cast<int>(std::ceil(cx + r + t + 1));
+    const int y0 = static_cast<int>(std::floor(cy - r - t - 1)), y1 = static_cast<int>(std::ceil(cy + r + t + 1));
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+            VrMenuPutPixel(px, x, y, c, Cov(std::fabs(std::sqrt(dx * dx + dy * dy) - r) - t * 0.5f) * alpha);
+        }
+}
+
+// Capsule: thick line segment with round caps.
+void Capsule(uint32_t* px, float ax, float ay, float bx, float by, float r, Col c, float alpha = 1.0f) {
+    const float minx = std::min(ax, bx) - r - 1, maxx = std::max(ax, bx) + r + 1;
+    const float miny = std::min(ay, by) - r - 1, maxy = std::max(ay, by) + r + 1;
+    const float vx = bx - ax, vy = by - ay;
+    const float len2 = std::max(vx * vx + vy * vy, 1e-6f);
+    for (int y = static_cast<int>(std::floor(miny)); y <= static_cast<int>(std::ceil(maxy)); ++y)
+        for (int x = static_cast<int>(std::floor(minx)); x <= static_cast<int>(std::ceil(maxx)); ++x) {
+            const float wx = x + 0.5f - ax, wy = y + 0.5f - ay;
+            const float t = std::clamp((wx * vx + wy * vy) / len2, 0.0f, 1.0f);
+            const float dx = wx - vx * t, dy = wy - vy * t;
+            VrMenuPutPixel(px, x, y, c, Cov(std::sqrt(dx * dx + dy * dy) - r) * alpha);
+        }
+}
+
+void RoundRect(uint32_t* px, float cx, float cy, float hw, float hh, float rad, Col c, float alpha = 1.0f) {
+    for (int y = static_cast<int>(std::floor(cy - hh - 1)); y <= static_cast<int>(std::ceil(cy + hh + 1)); ++y)
+        for (int x = static_cast<int>(std::floor(cx - hw - 1)); x <= static_cast<int>(std::ceil(cx + hw + 1)); ++x) {
+            const float qx = std::fabs(x + 0.5f - cx) - (hw - rad), qy = std::fabs(y + 0.5f - cy) - (hh - rad);
+            const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
+            const float sd = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - rad;
+            VrMenuPutPixel(px, x, y, c, Cov(sd) * alpha);
+        }
+}
+
+// Draws the demo figure centred at (cx, cy). anim_t: seconds. held: trigger-hold progress 0..1.
+void DrawCalibFigure(uint32_t* px, float cx, float cy, float anim_t, float held, bool success) {
+    const Col body = MkCol(150, 200, 245);
+    const Col body_dark = MkCol(96, 150, 210);
+    const Col suit = MkCol(38, 52, 78);
+    const Col accent = MkCol(200, 40, 40);
+    const Col ctrl_body = MkCol(28, 32, 42);
+    const Col ctrl_edge = MkCol(120, 140, 170);
+    const float pulse = 0.5f + 0.5f * std::sin(anim_t * 6.2831853f * 1.1f);
+    const Col trig = MixCol(MkCol(255, 170, 40), MkCol(255, 240, 170), pulse);
+
+    // Soft backdrop disc
+    FillDisc(px, cx, cy + 10, 150, MkCol(20, 36, 62), 0.85f);
+    Ring(px, cx, cy + 10, 150, 2.0f, MkCol(56, 130, 210), 0.7f);
+
+    // Legs
+    Capsule(px, cx - 20, cy + 60, cx - 26, cy + 135, 13, body_dark);
+    Capsule(px, cx + 20, cy + 60, cx + 26, cy + 135, 13, body_dark);
+    RoundRect(px, cx - 30, cy + 140, 17, 7, 6, suit);
+    RoundRect(px, cx + 30, cy + 140, 17, 7, 6, suit);
+    // Torso (racing suit) with a centre stripe
+    RoundRect(px, cx, cy + 18, 46, 58, 22, suit);
+    RoundRect(px, cx, cy + 18, 6, 50, 5, accent);
+    // Neck + head + helmet visor
+    Capsule(px, cx, cy - 36, cx, cy - 50, 9, body_dark);
+    FillDisc(px, cx, cy - 74, 29, body);
+    RoundRect(px, cx, cy - 76, 21, 9, 6, MkCol(20, 30, 50));
+    RoundRect(px, cx, cy - 98, 20, 5, 4, accent);
+
+    // Arms: animate from hanging at the sides to raised forward/out at shoulder height (front view:
+    // arms reach toward the viewer, drawn slightly outward), then hold.
+    const float period = 3.2f;
+    float ph = std::fmod(anim_t, period) / period;      // 0..1
+    float raise;
+    if (success) raise = 1.0f;
+    else if (ph < 0.45f) { const float u = ph / 0.45f; raise = u * u * (3.0f - 2.0f * u); }
+    else raise = 1.0f;
+    const float sh_y = cy - 30.0f;
+    for (int s = -1; s <= 1; s += 2) {
+        const float sx = cx + s * 44.0f;
+        // Down pose: elbow below shoulder, hand further down. Raised pose: hand out to the side at shoulder height.
+        const float ex_down = sx + s * 4.0f, ey_down = sh_y + 52.0f;
+        const float hx_down = sx + s * 6.0f, hy_down = sh_y + 100.0f;
+        const float ex_up = sx + s * 48.0f, ey_up = sh_y + 4.0f;
+        const float hx_up = sx + s * 96.0f, hy_up = sh_y + 2.0f;
+        const float ex = ex_down + (ex_up - ex_down) * raise, ey = ey_down + (ey_up - ey_down) * raise;
+        const float hx = hx_down + (hx_up - hx_down) * raise, hy = hy_down + (hy_up - hy_down) * raise;
+        FillDisc(px, sx, sh_y, 15, body);
+        Capsule(px, sx, sh_y, ex, ey, 11, body);
+        FillDisc(px, ex, ey, 10, body);
+        Capsule(px, ex, ey, hx, hy, 9.5f, body);
+        // Glove
+        FillDisc(px, hx, hy, 13, MkCol(30, 34, 44));
+        // Controller: Touch-style ring + handle, drawn over the hand
+        const float ccx = hx + s * 4.0f, ccy = hy - 4.0f;
+        Capsule(px, ccx, ccy + 6, ccx + s * 3.0f, ccy + 30, 7, ctrl_body);
+        Ring(px, ccx, ccy - 8, 15, 5.0f, ctrl_edge);
+        FillDisc(px, ccx, ccy - 8, 12, ctrl_body);
+        FillDisc(px, ccx - s * 3.0f, ccy - 10, 3.5f, MkCol(170, 190, 220));
+        // Trigger on the front face: highlighted, pulses; turns green while held / on success
+        const Col tc = (success || held > 0.0f) ? MkCol(105, 240, 174) : trig;
+        if (!success && held <= 0.0f) Ring(px, ccx + s * 12.0f, ccy + 4.0f, 7.0f + 4.0f * pulse, 2.0f, tc, 0.55f * (1.0f - pulse) + 0.15f);
+        RoundRect(px, ccx + s * 12.0f, ccy + 4.0f, 4.5f, 8.0f, 3.5f, tc);
+    }
+
+    if (success) {
+        // Green tick badge, bottom-right of the figure
+        const float bx = cx + 105, by = cy + 105;
+        FillDisc(px, bx, by, 34, MkCol(10, 14, 22));
+        FillDisc(px, bx, by, 30, MkCol(46, 190, 120));
+        Capsule(px, bx - 14, by + 1, bx - 4, by + 12, 4.5f, MkCol(255, 255, 255));
+        Capsule(px, bx - 4, by + 12, bx + 16, by - 11, 4.5f, MkCol(255, 255, 255));
+    }
+}
+
 const uint32_t* VrMenu::RenderArmCalibration(const VrConfig& cfg) {
     DrawRect(0, 0, kWidth, kHeight, RGBA(10, 14, 22, 240));
     DrawRectOutline(0, 0, kWidth, kHeight, 4, RGBA(56, 152, 255, 255));
     DrawRect(4, 4, kWidth - 8, 50, RGBA(20, 44, 82, 255));
     DrawText(22, 18, "TT3 VR  -  CALIBRATE ARMS", 2, RGBA(255, 255, 255));
 
+    const uint64_t now = GetTickCount64();
+    const float anim_t = static_cast<float>(now % 1000000ULL) / 1000.0f;
+    const float prog = calib_hold_since_ ? std::clamp(static_cast<float>(now - calib_hold_since_) / 500.0f, 0.0f, 1.0f) : 0.0f;
+    // Demo figure on the left, instructions on the right.
+    DrawCalibFigure(pixels_.data(), 190.0f, 350.0f, anim_t, calib_done_ ? 1.0f : prog, calib_done_);
+
+    auto centre_text = [&](int x0, int x1, int y, const char* t, int scale, uint32_t col) {
+        const int w = static_cast<int>(std::strlen(t)) * 6 * scale - scale;
+        DrawText(x0 + (x1 - x0 - w) / 2, y, t, scale, col);
+    };
+    const int rx0 = 372, rx1 = kWidth - 20;
     char line[96]{};
     if (calib_done_) {
-        DrawText(60, 150, "ARMS CALIBRATED", 4, RGBA(105, 240, 174));
-        std::snprintf(line, sizeof(line), "ARM LENGTH %.2f M (SCALE %.2f)", calib_len_, calib_scale_);
-        DrawText(60, 230, line, 2, RGBA(225, 235, 248));
+        centre_text(rx0, rx1, 150, "ARMS CALIBRATED", 3, RGBA(105, 240, 174));
+        std::snprintf(line, sizeof(line), "ARM LENGTH %.2f M", calib_len_);
+        centre_text(rx0, rx1, 215, line, 2, RGBA(225, 235, 248));
+        std::snprintf(line, sizeof(line), "(SCALE %.2f)", calib_scale_);
+        centre_text(rx0, rx1, 243, line, 2, RGBA(225, 235, 248));
         std::snprintf(line, sizeof(line), "SHOULDER WIDTH %.2f M", calib_width_);
-        DrawText(60, 265, line, 2, RGBA(225, 235, 248));
-        DrawText(60, 320, "SAVED TO TT3VR.INI", 2, RGBA(160, 185, 215));
-        DrawText(60, 380, "HOLD BOTH TRIGGERS AGAIN TO REDO    B: DONE", 2, RGBA(255, 213, 79));
+        centre_text(rx0, rx1, 285, line, 2, RGBA(225, 235, 248));
+        centre_text(rx0, rx1, 330, "SAVED TO TT3VR.INI", 2, RGBA(160, 185, 215));
+        centre_text(rx0, rx1, 420, "HOLD BOTH TRIGGERS", 2, RGBA(255, 213, 79));
+        centre_text(rx0, rx1, 446, "AGAIN TO REDO", 2, RGBA(255, 213, 79));
+        centre_text(rx0, rx1, 490, "B: DONE", 2, RGBA(255, 213, 79));
     } else {
-        DrawText(40, 140, "STRETCH BOTH ARMS STRAIGHT OUT", 3, RGBA(255, 255, 255));
-        DrawText(40, 180, "IN FRONT AND PRESS BOTH TRIGGERS", 3, RGBA(255, 255, 255));
-        DrawText(40, 250, "HOLD BOTH TRIGGERS FOR HALF A SECOND", 2, RGBA(190, 210, 235));
-        const uint64_t now = GetTickCount64();
-        const float prog = calib_hold_since_ ? std::clamp(static_cast<float>(now - calib_hold_since_) / 500.0f, 0.0f, 1.0f) : 0.0f;
-        DrawRect(40, 300, kWidth - 80, 26, RGBA(24, 34, 52, 255));
-        DrawRect(40, 300, static_cast<int>((kWidth - 80) * prog), 26, RGBA(105, 240, 174, 255));
-        DrawRectOutline(40, 300, kWidth - 80, 26, 2, RGBA(56, 130, 210, 255));
+        centre_text(rx0, rx1, 120, "STRETCH BOTH ARMS", 3, RGBA(255, 255, 255));
+        centre_text(rx0, rx1, 154, "STRAIGHT OUT IN", 3, RGBA(255, 255, 255));
+        centre_text(rx0, rx1, 188, "FRONT", 3, RGBA(255, 255, 255));
+        centre_text(rx0, rx1, 236, "AND PRESS BOTH TRIGGERS", 2, RGBA(255, 213, 79));
+        centre_text(rx0, rx1, 270, "HOLD FOR HALF A SECOND", 2, RGBA(190, 210, 235));
+        DrawRect(rx0, 320, rx1 - rx0, 26, RGBA(24, 34, 52, 255));
+        DrawRect(rx0, 320, static_cast<int>((rx1 - rx0) * prog), 26, RGBA(105, 240, 174, 255));
+        DrawRectOutline(rx0, 320, rx1 - rx0, 26, 2, RGBA(56, 130, 210, 255));
         if (calib_failed_) {
-            DrawText(40, 350, "COULDN'T MEASURE - STRETCH BOTH ARMS OUT EVENLY", 2, RGBA(255, 138, 128));
+            centre_text(rx0, rx1, 366, "COULDN'T MEASURE -", 2, RGBA(255, 138, 128));
+            centre_text(rx0, rx1, 392, "STRETCH BOTH ARMS OUT EVENLY", 2, RGBA(255, 138, 128));
         }
-        std::snprintf(line, sizeof(line), "CURRENT: ARM SCALE %.2f   SHOULDER WIDTH %.2f M%s",
-                      cfg.arm_length_scale, cfg.shoulder_width, cfg.arm_length_calibrated ? "  (CALIBRATED)" : "");
-        DrawText(40, 400, line, 2, RGBA(160, 185, 215));
-        DrawText(40, 450, "B: CANCEL", 2, RGBA(255, 213, 79));
+        std::snprintf(line, sizeof(line), "CURRENT: ARM SCALE %.2f", cfg.arm_length_scale);
+        centre_text(rx0, rx1, 440, line, 2, RGBA(160, 185, 215));
+        std::snprintf(line, sizeof(line), "SHOULDER WIDTH %.2f M%s", cfg.shoulder_width, cfg.arm_length_calibrated ? "  (CALIBRATED)" : "");
+        centre_text(rx0, rx1, 468, line, 2, RGBA(160, 185, 215));
+        centre_text(rx0, rx1, 520, "B: CANCEL", 2, RGBA(255, 213, 79));
     }
     return pixels_.data();
 }
