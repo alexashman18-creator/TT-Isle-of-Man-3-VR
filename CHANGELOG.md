@@ -27,6 +27,21 @@ All notable changes to TT3 VR are listed here.
 - **Analog Finger Curl (`IKLeftIndex..IKRightPinky`)**: hands open by default off the bars; analog Grip curls Middle/Ring/Pinky (and lightly Index) and analog Trigger curls Index, while gripping the bars restores the game's exact lever pose and finger IK weights untouched (~95 ms snap blend, forgiving grab radius).
 - **Auto Arm Calibration Prompt & Removal of Simple VR Boxes**: switching to `IN-GAME TRACKED` (or first launch in that mode without a saved calibration) automatically opens the arm-length calibration prompt; Simple VR Boxes mode and `VrHandsRenderer` drawing path are removed entirely.
 
+## [0.4.4] - 2026-12-24
+
+> **Note:** In-game Tracked Arms is still being refined. Please comment with bugs (attach your TT3VR.log, next to TT3.exe) and have fun!
+
+### Fixed
+- **Third-person stereo**: in dual stereo, the left-eye pass (pass 0) is now re-applied to the view exactly like the right-eye pass, and the camera node transform is kept in sync for both eyes. Third-person / chase views no longer show a doubled or mismatched image, and chase-camera stereo depth is slightly gentler for easier fusion.
+- **Twist throttle**: the right-hand twist is measured in controller space around the grip axis, so steering and lean no longer leak into it. The visible wrist roll shares the 4 degree deadzone and uses a smooth 45 ms filter, rolls around a stable grip-centred pivot, and the game's own finger IK is left untouched while gripping, so the right fingers stay wrapped around the grip like the left.
+
+### Changed
+- **Foliage-safe sharpening**: the sharpening pass now detects 1-pixel shimmer (foliage, fences, compression grain) and skips or gently tames it while keeping road and kerb edges crisp. Default Sharpen is now 0.25 (was 0.45), and the 72 Hz quality preset uses 0.25 too.
+- **Stronger optional edge smoothing**: the optional extra edge-smoothing pass in the VR blit (Extra Edge Smooth, FXAA=1, off by default) now uses 6 search steps instead of 4 and a slightly stronger sub-pixel blend, for cleaner jagged foliage and road edges.
+
+### Known issues
+- In In-game Tracked arms mode with Twist Throttle on, the right hand can still jitter. Both options are off by default (ArmMode=ingame, HandlebarTwistThrottle=0).
+
 ## [0.4.3] - 2026-12-24
 
 > **Note:** In-game Tracked Arms is still being refined. Please comment with bugs (attach your `TT3VR.log`, next to `TT3.exe`) and have fun!
