@@ -25,7 +25,7 @@ enum {
     IDC_INSTALL, IDC_UNINSTALL, IDC_LAUNCH, IDC_OPENFOLDER,
     IDC_PRESET_PERF, IDC_PRESET_BAL, IDC_PRESET_ULTRA,
     IDC_IPD, IDC_FOV, IDC_SEAT, IDC_SCALE, IDC_SHARP, IDC_HANDLEBAR, IDC_LEAN, IDC_OVERRIDE,
-    IDC_LOAD, IDC_SAVE, IDC_LOG
+    IDC_LOAD, IDC_SAVE, IDC_PREFLIGHT, IDC_FIX_CONFIG, IDC_LOG
 };
 
 static HWND g_main;
@@ -405,6 +405,109 @@ static void Browse() {
     RefreshStatus(); LoadSettingsToUi();
 }
 
+
+// ---------------------------------------------------------------- Config.json pre-flight check
+static std::wstring GameConfigPath() {
+    wchar_t appdata[MAX_PATH]{};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, appdata))) {
+        return std::wstring(appdata) + L"\\TT Isle of Man Ride on the Edge 3\\Config.json";
+    }
+    return L"";
+}
+
+static bool JsonFindValue(const std::string& json, const char* key, std::string& out_val, size_t* out_val_pos = nullptr, size_t* out_val_len = nullptr) {
+    std::string needle = std::string("\"") + key + "\"";
+    size_t k = json.find(needle);
+    if (k == std::string::npos) return false;
+    size_t c = json.find(':', k + needle.size());
+    if (c == std::string::npos) return false;
+    size_t p = c + 1;
+    while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) ++p;
+    if (p >= json.size()) return false;
+    size_t start = p;
+    if (json[p] == '"') {
+        size_t e = json.find('"', p + 1);
+        if (e == std::string::npos) return false;
+        out_val = json.substr(p, e - p + 1);
+        if (out_val_pos) *out_val_pos = start;
+        if (out_val_len) *out_val_len = e - p + 1;
+        return true;
+    }
+    size_t e = p;
+    while (e < json.size() && json[e] != ',' && json[e] != '}' && json[e] != '\r' && json[e] != '\n' && json[e] != ' ' && json[e] != '\t') ++e;
+    out_val = json.substr(p, e - p);
+    if (out_val_pos) *out_val_pos = start;
+    if (out_val_len) *out_val_len = e - p;
+    return !out_val.empty();
+}
+
+static bool JsonReplaceKey(std::string& json, const char* key, const char* new_raw_val) {
+    std::string cur;
+    size_t pos = 0, len = 0;
+    if (!JsonFindValue(json, key, cur, &pos, &len)) return false;
+    if (cur == new_raw_val) return false;
+    json.replace(pos, len, new_raw_val);
+    return true;
+}
+
+static void CheckGameConfig(bool log_issues = false) {
+    std::wstring path = GameConfigPath();
+    if (path.empty() || !Exists(path)) {
+        SetDlgItemTextW(g_main, IDC_PREFLIGHT, L"Game Config.json not found yet (launch TT3 once to generate it).");
+        EnableWindow(GetDlgItem(g_main, IDC_FIX_CONFIG), FALSE);
+        return;
+    }
+    std::string json; if (!ReadAllText(path, json)) return;
+    std::vector<std::wstring> issues;
+    std::string v;
+    if (JsonFindValue(json, "AntiAliasing", v) && v != "\"FXAA\"") issues.push_back(L"AntiAliasing!=" + std::wstring(L"FXAA"));
+    if (JsonFindValue(json, "DynamicResolution", v) && v != "false") issues.push_back(L"DynamicResolution=true");
+    if (JsonFindValue(json, "VSynch", v) && v != "0") issues.push_back(L"VSynch!=0");
+    if (JsonFindValue(json, "WindowStyle", v) && v != "2") issues.push_back(L"WindowStyle!=Borderless");
+    if (JsonFindValue(json, "MotionBlur", v) && v != "\"Off\"") issues.push_back(L"MotionBlur!=Off");
+    if (JsonFindValue(json, "DepthOfField", v) && v != "false") issues.push_back(L"DepthOfField=true");
+
+    if (issues.empty()) {
+        SetDlgItemTextW(g_main, IDC_PREFLIGHT, L"OK: Config.json matches VR recommendations (FXAA, DynamicRes off, VSynch off, Borderless).");
+        EnableWindow(GetDlgItem(g_main, IDC_FIX_CONFIG), FALSE);
+    } else {
+        std::wstring msg = L"WARNING: Config.json issues: ";
+        for (size_t i = 0; i < issues.size(); ++i) {
+            if (i) msg += L", ";
+            msg += issues[i];
+        }
+        SetDlgItemTextW(g_main, IDC_PREFLIGHT, msg.c_str());
+        EnableWindow(GetDlgItem(g_main, IDC_FIX_CONFIG), TRUE);
+        if (log_issues) Log(msg);
+    }
+}
+
+static void FixGameConfig() {
+    std::wstring path = GameConfigPath();
+    if (path.empty() || !Exists(path)) return;
+    std::wstring bak = path + L".tt3vr-bak";
+    if (!CopyFileW(path.c_str(), bak.c_str(), FALSE)) {
+        MessageBoxW(g_main, L"Could not back up Config.json before editing.", L"TT3VR", MB_ICONERROR);
+        return;
+    }
+    std::string json; if (!ReadAllText(path, json)) return;
+    int changed = 0;
+    if (JsonReplaceKey(json, "AntiAliasing", "\"FXAA\"")) ++changed;
+    if (JsonReplaceKey(json, "DynamicResolution", "false")) ++changed;
+    if (JsonReplaceKey(json, "VSynch", "0")) ++changed;
+    if (JsonReplaceKey(json, "WindowStyle", "2")) ++changed;
+    if (JsonReplaceKey(json, "MotionBlur", "\"Off\"")) ++changed;
+    if (JsonReplaceKey(json, "DepthOfField", "false")) ++changed;
+    if (changed > 0 && WriteAllText(path, json)) {
+        Log(L"Fixed " + std::to_wstring(changed) + L" setting(s) in Config.json (backup saved to Config.json.tt3vr-bak).");
+    } else if (changed == 0) {
+        Log(L"Config.json already matched VR recommendations.");
+    } else {
+        MessageBoxW(g_main, L"Could not write Config.json (close TT3 first).", L"TT3VR", MB_ICONERROR);
+    }
+    CheckGameConfig(false);
+}
+
 // ---------------------------------------------------------------- window
 static HWND Mk(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, DWORD ex = 0) {
     HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, g_main, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
@@ -451,7 +554,10 @@ static void BuildUi() {
     Mk(L"BUTTON", L"Reload", BS_PUSHBUTTON, 500, 346, 110, 28, IDC_LOAD);
     Mk(L"BUTTON", L"Save settings", BS_PUSHBUTTON, 620, 346, 134, 28, IDC_SAVE);
 
-    Mk(L"EDIT", L"", WS_BORDER | ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 12, 392, 754, 120, IDC_LOG, WS_EX_CLIENTEDGE);
+    Mk(L"BUTTON", L"Game Config.json pre-flight check", BS_GROUPBOX, 12, 392, 754, 58, -1);
+    Mk(L"STATIC", L"", 0, 24, 415, 578, 28, IDC_PREFLIGHT);
+    Mk(L"BUTTON", L"Fix Config.json", BS_PUSHBUTTON, 610, 411, 144, 28, IDC_FIX_CONFIG);
+    Mk(L"EDIT", L"", WS_BORDER | ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, 12, 458, 754, 120, IDC_LOG, WS_EX_CLIENTEDGE);
 }
 
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -464,7 +570,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         Log(why);
         SetDlgItemTextW(h, IDC_PATH, g_gameDir.c_str());
         Log(std::wstring(L"TT3VR Launcher ") + TT3VR_VERSION);
-        RefreshStatus(); LoadSettingsToUi();
+        RefreshStatus(); LoadSettingsToUi(); CheckGameConfig(true);
         return 0;
     }
     case WM_COMMAND:
@@ -480,12 +586,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case IDC_PRESET_ULTRA: ApplyPreset({ L"Ultra Sharp", L"1.25", L"0", L"0.55", L"dual", L"off" }); break;
         case IDC_LOAD: LoadSettingsToUi(); Log(L"Settings reloaded from TT3VR.ini"); break;
         case IDC_SAVE: SaveSettingsFromUi(); break;
+        case IDC_FIX_CONFIG: FixGameConfig(); break;
         }
         return 0;
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)w;
         SetBkMode(dc, TRANSPARENT);
-        if ((HWND)l == GetDlgItem(h, IDC_RUNTIME) && GetWindowTextLengthW((HWND)l) > 7) {
+        if (((HWND)l == GetDlgItem(h, IDC_RUNTIME) || (HWND)l == GetDlgItem(h, IDC_PREFLIGHT)) && GetWindowTextLengthW((HWND)l) > 7) {
             wchar_t b[16]; GetWindowTextW((HWND)l, b, 8);
             if (wcscmp(b, L"WARNING") == 0) SetTextColor(dc, RGB(180, 0, 0));
         }
@@ -575,7 +682,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmd, int show) {
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));
     RegisterClassW(&wc);
-    RECT r{ 0, 0, 780, 524 }; AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+    RECT r{ 0, 0, 780, 590 }; AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     HWND h = CreateWindowExW(0, wc.lpszClassName, L"TT3 VR Launcher " TT3VR_VERSION, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                              CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, hi, nullptr);
     ShowWindow(h, show);

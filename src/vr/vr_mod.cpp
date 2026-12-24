@@ -24,7 +24,7 @@
 #include "vr/openxr_d3d11.h"
 #include "vr/vr_config.h"
 #include "vr/vr_crash.h"
-#include "vr/vr_foveated.h"
+#include "vr/vr_aob.h"
 #include "vr/vr_hands.h"
 #include "vr/vr_haptics.h"
 #include "vr/vr_input.h"
@@ -77,19 +77,9 @@ std::uintptr_t g_game_context_static = 0;
 std::uintptr_t g_ux_manager_static = 0;
 IDXGISwapChain* g_active_swapchain = nullptr;
 RenderGBufferFn g_orig_render_gbuffer = nullptr;
-ToneMapperRenderFn g_orig_tonemapper_render = nullptr;
-HudRendererRenderFn g_orig_hud_render = nullptr;
-OMSetRenderTargetsFn g_orig_om_set_rt = nullptr;
 KtuGetPlayerFn g_ktu_get_player = nullptr;
 ActorGetWorldMatrixFn g_actor_get_world_matrix = nullptr;
 std::uintptr_t g_game_base = 0;
-void* g_om_set_rt_target = nullptr;
-bool g_om_set_rt_created = false;
-bool g_om_set_rt_hooked = false;
-bool g_vrs_hooks_created = false;
-bool g_vrs_hooks_enabled = false;
-bool g_hud_hook_created = false;
-bool g_hud_hook_enabled = false;
 std::atomic<int> g_trace_present_n{0};
 std::atomic<int> g_trace_drl_n{0};
 std::atomic<int> g_trace_initcam_n{0};
@@ -109,9 +99,11 @@ std::wstring g_exe_dir;
 OpenXrD3D11 g_xr;
 VrInput g_input;
 VrMenu g_menu;
-VrFoveated g_foveated;
+ResolvedFeatures g_features{};
+bool g_tip_active = false;
+bool g_tip_auto_triggered = false;
+ULONGLONG g_tip_start_tick = 0;
 VrHapticsSynth g_haptics;
-bool g_foveated_init_attempted = false;
 // AutoQuality only adjusts RenderScale (floor 0.85, ceiling 1.00) at safe reset points; never VRS.
 ULONGLONG g_auto_quality_last_step = 0;
 ULONGLONG g_auto_scale_last_step = 0;
@@ -122,16 +114,6 @@ float g_prev_bike_pos[3] = {0.0f, 0.0f, 0.0f};
 ULONGLONG g_prev_bike_pos_tick = 0;
 bool g_has_prev_bike_pos = false;
 
-// Feature 2: Offscreen HUD capture target
-ID3D11Texture2D* g_hud_tex = nullptr;
-ID3D11RenderTargetView* g_hud_rtv = nullptr;
-ID3D11ShaderResourceView* g_hud_srv = nullptr;
-uint32_t g_hud_w = 0;
-uint32_t g_hud_h = 0;
-bool g_hud_cleared_this_frame = false;
-bool g_hud_captured_this_frame = false;
-bool g_logged_hud_active = false;
-thread_local ID3D11RenderTargetView* t_redirect_hud_rtv = nullptr;
 thread_local bool t_in_drl_pass = false;
 thread_local int t_current_eye = 0;
 
@@ -1008,279 +990,17 @@ void FlushPlayAllRenderLayer() {
     }
 }
 
-struct RetiredHudTarget { IUnknown* ptr; ULONGLONG tick; };
-RetiredHudTarget g_retired_hud[24]{};
-int g_retired_hud_n = 0;
-
-void RetireHudTarget(IUnknown* p) {
-    if (!p) return;
-    if (g_retired_hud_n >= 24) {
-        // Extremely unlikely: flush the oldest.
-        if (g_retired_hud[0].ptr) g_retired_hud[0].ptr->Release();
-        for (int i = 1; i < g_retired_hud_n; ++i) g_retired_hud[i - 1] = g_retired_hud[i];
-        --g_retired_hud_n;
-    }
-    g_retired_hud[g_retired_hud_n++] = {p, GetTickCount64()};
-}
-
-void PumpRetiredHudTargets() {
-    const ULONGLONG now = GetTickCount64();
-    int w = 0;
-    for (int i = 0; i < g_retired_hud_n; ++i) {
-        if (now - g_retired_hud[i].tick >= 1000) {
-            if (g_retired_hud[i].ptr) g_retired_hud[i].ptr->Release();
-        } else {
-            g_retired_hud[w++] = g_retired_hud[i];
-        }
-    }
-    g_retired_hud_n = w;
-}
-
-bool EnsureHudCaptureTarget(uint32_t w, uint32_t h) {
-    if (w < 64 || h < 64) return false;
-    if (g_hud_rtv && g_hud_srv && g_hud_w == w && g_hud_h == h) return true;
-    // Deferred destruction: keep the old target alive for a few frames (see PumpRetiredHudTargets).
-    RetireHudTarget(g_hud_srv);
-    RetireHudTarget(g_hud_rtv);
-    RetireHudTarget(g_hud_tex);
-    g_hud_srv = nullptr;
-    g_hud_rtv = nullptr;
-    g_hud_tex = nullptr;
-    g_hud_w = g_hud_h = 0;
-
-    ID3D11Device* dev = g_xr.Device();
-    if (!dev) return false;
-
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = w;
-    td.Height = h;
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-
-    if (FAILED(dev->CreateTexture2D(&td, nullptr, &g_hud_tex)) || !g_hud_tex) return false;
-    if (FAILED(dev->CreateRenderTargetView(g_hud_tex, nullptr, &g_hud_rtv)) || !g_hud_rtv) {
-        g_hud_tex->Release(); g_hud_tex = nullptr;
-        return false;
-    }
-    if (FAILED(dev->CreateShaderResourceView(g_hud_tex, nullptr, &g_hud_srv)) || !g_hud_srv) {
-        g_hud_rtv->Release(); g_hud_rtv = nullptr;
-        g_hud_tex->Release(); g_hud_tex = nullptr;
-        return false;
-    }
-    g_hud_w = w;
-    g_hud_h = h;
-    Log::Line("[hud] Created offscreen HUD capture target: %ux%u RGBA8", w, h);
-    return true;
-}
-
-thread_local bool t_in_om_set_rt = false;
-
-void STDMETHODCALLTYPE OMSetRenderTargetsDetour(ID3D11DeviceContext* ctx,
-                                                UINT num_views,
-                                                ID3D11RenderTargetView* const* rtvs,
-                                                ID3D11DepthStencilView* dsv) {
-    if (t_in_om_set_rt) {
-        g_orig_om_set_rt(ctx, num_views, rtvs, dsv);
-        return;
-    }
-    t_in_om_set_rt = true;
-    if (t_redirect_hud_rtv && num_views >= 1 && rtvs && rtvs[0]) {
-        ID3D11RenderTargetView* redir[1] = {t_redirect_hud_rtv};
-        g_orig_om_set_rt(ctx, 1, redir, nullptr);
-    } else {
-        g_orig_om_set_rt(ctx, num_views, rtvs, dsv);
-    }
-    t_in_om_set_rt = false;
-}
-
 void __fastcall RenderGBufferDetour(void* self, void* rl, const void* rci, const void* vis_mode, bool b) {
     g_last_gbuffer_tick.store(GetTickCount64());
     g_gbuffer_seen_this_frame.store(true);
     const int n = g_trace_gbuffer_n.fetch_add(1);
     if (n < 3) {
-        Log::Line("[trace] RenderGBuffer#%d enter (vis_mode=%p in_drl=%d fov=%d)",
-                  n, vis_mode, t_in_drl_pass ? 1 : 0, g_cfg.foveated_mode);
+        Log::Line("[trace] RenderGBuffer#%d enter (vis_mode=%p in_drl=%d)",
+                  n, vis_mode, t_in_drl_pass ? 1 : 0);
     }
     g_orig_render_gbuffer(self, rl, rci, vis_mode, b);
     if (n < 3) {
         Log::Line("[trace] RenderGBuffer#%d exit", n);
-    }
-}
-
-void __fastcall ToneMapperRenderDetour(void* self, void* src, void* dst, const void* rc, std::uint16_t cam_idx, const void* desc) {
-    const int n = g_trace_tonemap_n.fetch_add(1);
-    if (n < 3) {
-        Log::Line("[trace] ToneMapper#%d enter (vrs_active=%d)", n, g_foveated.IsActive() ? 1 : 0);
-    }
-    if (g_foveated.IsActive()) {
-        FlushPlayAllRenderLayer();
-        g_foveated.EndScenePass(g_xr.Context());
-    }
-    g_orig_tonemapper_render(self, src, dst, rc, cam_idx, desc);
-    if (n < 3) {
-        Log::Line("[trace] ToneMapper#%d exit", n);
-    }
-}
-
-void __fastcall HudRendererRenderDetour(void* self, void* rt, void* list, void* loop,
-                                        void* ctx, const void* cam_desc, int flags, bool b);
-
-void SyncFeatureHooks(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
-    // 1. NVAPI VRS Foveated Rendering: initialize NVAPI VRS so we can bind it per-eye ONLY at
-    // clean DeferredRenderLoop boundaries under VideoDeviceDX11::LockContext (no mid-graph hooks).
-    if (g_cfg.foveated_mode > 0 && !g_foveated_init_attempted && dev) {
-        g_foveated_init_attempted = true;
-        if (g_foveated.Initialize(dev)) {
-            Log::Line("[foveated] Safe boundary NVAPI VRS ready (mode=%d; bound per-eye under LockContext)", g_cfg.foveated_mode);
-        }
-    }
-    const bool want_vrs = kAllowUnsafeMidFrameD3D && (g_cfg.foveated_mode > 0);
-    if (want_vrs && !g_vrs_hooks_enabled && g_game_base != 0) {
-        if (!g_foveated_init_attempted && dev) {
-            g_foveated_init_attempted = true;
-            g_foveated.Initialize(dev);
-        }
-        if (g_foveated.IsAvailable()) {
-            void* gb_target = reinterpret_cast<void*>(g_game_base + g_offsets.deferred_render_gbuffer_rva);
-            void* tm_target = reinterpret_cast<void*>(g_game_base + g_offsets.tonemapper_render_rva);
-            if (!g_vrs_hooks_created) {
-                const bool ok_gb = MH_CreateHook(gb_target, reinterpret_cast<void*>(&RenderGBufferDetour),
-                                                 reinterpret_cast<void**>(&g_orig_render_gbuffer)) == MH_OK;
-                const bool ok_tm = MH_CreateHook(tm_target, reinterpret_cast<void*>(&ToneMapperRenderDetour),
-                                                 reinterpret_cast<void**>(&g_orig_tonemapper_render)) == MH_OK;
-                g_vrs_hooks_created = ok_gb;
-                if (!ok_gb) Log::Line("[foveated] WARNING: failed to create RenderGBuffer hook at %p", gb_target);
-                if (!ok_tm) Log::Line("[foveated] WARNING: failed to create ToneMapper::Render hook at %p", tm_target);
-            }
-            if (g_vrs_hooks_created) {
-                if (MH_EnableHook(gb_target) == MH_OK) {
-                    MH_EnableHook(tm_target);
-                    g_vrs_hooks_enabled = true;
-                    Log::Line("[foveated] Enabled VRS pass hooks (RenderGBuffer=%p, ToneMapper=%p)", gb_target, tm_target);
-                }
-            }
-        }
-    } else if (!want_vrs && g_vrs_hooks_enabled && g_game_base != 0) {
-        void* gb_target = reinterpret_cast<void*>(g_game_base + g_offsets.deferred_render_gbuffer_rva);
-        void* tm_target = reinterpret_cast<void*>(g_game_base + g_offsets.tonemapper_render_rva);
-        MH_DisableHook(gb_target);
-        MH_DisableHook(tm_target);
-        if (g_foveated.IsActive() && ctx) {
-            g_foveated.EndScenePass(ctx);
-        }
-        g_vrs_hooks_enabled = false;
-        Log::Line("[foveated] Disabled VRS pass hooks");
-    }
-
-    // 2. Separated HUD Quad (held off when kAllowUnsafeMidFrameD3D=false to avoid mid-frame
-    // RenderLayerDX11::Flush and OMSetRenderTargets races on NVIDIA D3D11 driver threads).
-    static bool s_logged_midframe_hud_off = false;
-    if (!kAllowUnsafeMidFrameD3D && g_cfg.hud_mode != 2 && !s_logged_midframe_hud_off) {
-        s_logged_midframe_hud_off = true;
-        Log::Line("[hud] Mid-frame separated HUD hook held off for D3D11 driver thread safety (rendering game HUD normally)");
-    }
-    const bool want_hud = kAllowUnsafeMidFrameD3D && (g_cfg.hud_mode != 2);
-    if (want_hud && (!g_hud_hook_enabled || !g_om_set_rt_hooked) && g_game_base != 0 && ctx) {
-        void* hud_target = reinterpret_cast<void*>(g_game_base + g_offsets.hud_renderer_render_rva);
-        if (!g_hud_hook_created) {
-            if (MH_CreateHook(hud_target, reinterpret_cast<void*>(&HudRendererRenderDetour),
-                              reinterpret_cast<void**>(&g_orig_hud_render)) == MH_OK) {
-                g_hud_hook_created = true;
-            } else {
-                Log::Line("[hud] WARNING: failed to create HudRenderer::Render hook at %p", hud_target);
-            }
-        }
-        if (g_hud_hook_created && !g_hud_hook_enabled) {
-            if (MH_EnableHook(hud_target) == MH_OK) {
-                g_hud_hook_enabled = true;
-                Log::Line("[hud] Enabled HudRenderer::Render hook at %p", hud_target);
-            }
-        }
-        if (!g_om_set_rt_created) {
-            void** vtable = *reinterpret_cast<void***>(ctx);
-            void* target = vtable[33];  // ID3D11DeviceContext::OMSetRenderTargets
-            if (MH_CreateHook(target, reinterpret_cast<void*>(&OMSetRenderTargetsDetour),
-                              reinterpret_cast<void**>(&g_orig_om_set_rt)) == MH_OK) {
-                g_om_set_rt_target = target;
-                g_om_set_rt_created = true;
-            } else {
-                Log::Line("[hud] WARNING: failed to create OMSetRenderTargets hook at %p", target);
-            }
-        }
-        if (g_om_set_rt_created && !g_om_set_rt_hooked && g_om_set_rt_target) {
-            if (MH_EnableHook(g_om_set_rt_target) == MH_OK) {
-                g_om_set_rt_hooked = true;
-                Log::Line("[hud] Enabled ID3D11DeviceContext::OMSetRenderTargets hook at %p", g_om_set_rt_target);
-            }
-        }
-    } else if (!want_hud && (g_hud_hook_enabled || g_om_set_rt_hooked) && g_game_base != 0) {
-        if (g_hud_hook_enabled) {
-            void* hud_target = reinterpret_cast<void*>(g_game_base + g_offsets.hud_renderer_render_rva);
-            MH_DisableHook(hud_target);
-            g_hud_hook_enabled = false;
-        }
-        if (g_om_set_rt_hooked && g_om_set_rt_target) {
-            MH_DisableHook(g_om_set_rt_target);
-            g_om_set_rt_hooked = false;
-        }
-        t_redirect_hud_rtv = nullptr;
-        Log::Line("[hud] Disabled HUD capture hooks (HudMode=game)");
-    }
-}
-
-void __fastcall HudRendererRenderDetour(void* self, void* rt, void* list, void* loop,
-                                        void* ctx, const void* cam_desc, int flags, bool b) {
-    const int n = g_trace_hud_n.fetch_add(1);
-    if (n < 3) {
-        Log::Line("[trace] HudRenderer::Render#%d enter (flags=0x%X b=%d hud_mode=%d)",
-                  n, flags, b ? 1 : 0, g_cfg.hud_mode);
-    }
-    const bool want_sep = g_vr_camera_enabled.load()
-                       && !ResetBusy()
-                       && g_cfg.hud_mode != 2
-                       && ((flags & 0x20) != 0)
-                       && !b
-                       && g_om_set_rt_hooked
-                       && g_xr.Context() != nullptr;
-
-    if (!want_sep) {
-        g_orig_hud_render(self, rt, list, loop, ctx, cam_desc, flags, b);
-        return;
-    }
-
-    // In dual-eye stereo, skip 2D HUD on Eye 1 (already captured cleanly on Eye 0)
-    if (t_in_drl_pass && t_current_eye == 1) {
-        return;
-    }
-
-    const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
-    const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
-    if (!EnsureHudCaptureTarget(bw, bh)) {
-        g_orig_hud_render(self, rt, list, loop, ctx, cam_desc, flags, b);
-        return;
-    }
-
-    FlushPlayAllRenderLayer();
-    if (!g_hud_cleared_this_frame) {
-        const float clear_col[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        g_xr.Context()->ClearRenderTargetView(g_hud_rtv, clear_col);
-        g_hud_cleared_this_frame = true;
-    }
-
-    t_redirect_hud_rtv = g_hud_rtv;
-    g_orig_hud_render(self, rt, list, loop, ctx, cam_desc, flags, b);
-    FlushPlayAllRenderLayer();
-    t_redirect_hud_rtv = nullptr;
-    g_hud_captured_this_frame = true;
-
-    if (!g_logged_hud_active) {
-        g_logged_hud_active = true;
-        Log::Line("[hud] Separated 2D HUD capture ACTIVE (%ux%u, mode=%s)",
-                  g_hud_w, g_hud_h, g_cfg.hud_mode == 0 ? "dash" : "floating");
     }
 }
 
@@ -1601,24 +1321,6 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
     }
 }
 
-void ComputeEffectiveVrs(int& out_mode, float& out_radius) {
-    // Only the user's explicit Foveated setting controls VRS; AutoQuality never enables or boosts VRS.
-    out_mode = std::clamp(g_cfg.foveated_mode, 0, 3);
-    if (out_mode == 0) {
-        out_radius = 0.0f;
-        return;
-    }
-    static constexpr float kBaseRadii[4] = {0.0f, 0.48f, 0.38f, 0.30f};
-    float base_r = (g_cfg.foveated_inner_radius > 0.01f) ? g_cfg.foveated_inner_radius : kBaseRadii[out_mode];
-    if (g_cfg.motion_foveation && g_bike_speed_mps > 25.0f) {
-        // Above ~90 km/h up to ~270 km/h, tighten outer VRS ring by up to -0.07 (center apex stays 1x1)
-        const float t = std::clamp((g_bike_speed_mps - 25.0f) / 50.0f, 0.0f, 1.0f);
-        base_r -= 0.07f * t;
-    }
-    // Quantize to 0.02 steps so VRS mask texture doesn't rebuild every frame
-    out_radius = std::round(std::clamp(base_r, 0.24f, 0.70f) * 50.0f) / 50.0f;
-}
-
 void UpdateAutoQualityAndSpeed() {
     const ULONGLONG now = GetTickCount64();
     if (g_has_bike_world) {
@@ -1696,37 +1398,12 @@ void UpdateAutoQualityAndSpeed() {
     }
 }
 
-void ApplyVrsUnderLock(int eye, const XrFovf& fov) {
-    int eff_mode = 0;
-    float eff_rad = 0.0f;
-    ComputeEffectiveVrs(eff_mode, eff_rad);
-    if (!g_foveated.IsAvailable() || eff_mode <= 0 || !g_xr.Context()) return;
-    const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
-    const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
-    void* vdev = g_get_video_device ? g_get_video_device() : nullptr;
-    const bool locked = (vdev != nullptr && g_dx11_lock_context != nullptr && g_dx11_unlock_context != nullptr);
-    if (locked) g_dx11_lock_context(vdev);
-    g_foveated.BeginScenePass(g_xr.Context(), eye, bw, bh, fov, eff_mode, eff_rad);
-    if (locked) g_dx11_unlock_context(vdev);
-}
-
-void DisableVrsUnderLock() {
-    if (!g_foveated.IsActive() || !g_xr.Context()) return;
-    void* vdev = g_get_video_device ? g_get_video_device() : nullptr;
-    const bool locked = (vdev != nullptr && g_dx11_lock_context != nullptr && g_dx11_unlock_context != nullptr);
-    if (locked) g_dx11_lock_context(vdev);
-    g_foveated.EndScenePass(g_xr.Context());
-    if (locked) g_dx11_unlock_context(vdev);
-}
-
 void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_desc) {
     const int trace_n = g_xr.IsSessionRunning() ? g_trace_drl_n.fetch_add(1) : 99;
     if (trace_n < 5) {
         Log::Line("[trace] DeferredRenderLoop::Render#%d enter (stereo=%d vr_cam=%d dual_ready=%d)",
                   trace_n, g_cfg.stereo_mode, g_vr_camera_enabled.load() ? 1 : 0, g_dual_ready ? 1 : 0);
     }
-    g_hud_cleared_this_frame = false;
-    g_hud_captured_this_frame = false;
 
     if (ResetBusy()) {
         g_dual_ready = false;
@@ -1776,7 +1453,6 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     QueryPerformanceCounter(&t0);
 
     // Pass 0: Render Left Eye (ViewContext[0] already set to Eye 0 in InitFromCameraDetour)
-    ApplyVrsUnderLock(0, g_dual_views[0].fov);
     t_in_drl_pass = true;
     t_current_eye = 0;
     g_orig_drl_render(render_loop, render_desc);
@@ -1810,14 +1486,6 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
         if (SUCCEEDED(g_active_swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) && bb) {
             captured = g_xr.CaptureLeftEye(bb);
             bb->Release();
-        }
-        int eff_mode = 0;
-        float eff_rad = 0.0f;
-        ComputeEffectiveVrs(eff_mode, eff_rad);
-        if (captured && g_foveated.IsAvailable() && eff_mode > 0 && g_xr.Context()) {
-            const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
-            const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
-            g_foveated.BeginScenePass(g_xr.Context(), 1, bw, bh, g_dual_views[1].fov, eff_mode, eff_rad);
         }
         if (locked) g_dx11_unlock_context(vdev);
     }
@@ -2098,7 +1766,6 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
         return g_orig_present(pSwapChain, SyncInterval, Flags);
     }
     t_in_present = true;
-    PumpRetiredHudTargets();
 
     if (!g_xr_submit_stopped.load()) {
         // Game window closed / destroyed -> the game is shutting down.
@@ -2117,7 +1784,6 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             g_active_swapchain = nullptr;
             g_dual_left_captured = false;
             g_dual_ready = false;
-            g_hud_captured_this_frame = false;
             g_vr_resize_triggered.store(false);
         }
         if (sc_dev && FAILED(sc_dev->GetDeviceRemovedReason())) {
@@ -2150,7 +1816,6 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             dev->GetImmediateContext(&ctx);
             if (ctx) {
                 g_xr.Initialize(g_exe_dir, dev, ctx);
-                SyncFeatureHooks(dev, ctx);
                 ctx->Release();
             }
             dev->Release();
@@ -2191,7 +1856,6 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
     }
     if (!g_xr_submit_stopped.load() && g_xr.IsInitialized() && g_xr.IsSessionRunning()) {
             if (g_xr.Device() && g_xr.Context()) {
-                SyncFeatureHooks(g_xr.Device(), g_xr.Context());
             }
             const int trace_p = g_trace_present_n.fetch_add(1);
             const bool rendered_3d = g_main_view_rendered_this_frame.exchange(false);
@@ -2247,6 +1911,10 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                               g_cfg.render_scale, g_cfg.auto_quality ? 1 : 0, GameAaName(g_cfg.game_anti_aliasing));
                 }
                 if (ma.arm_calib_haptic) g_arm_calib_pulse_until = GetTickCount64() + 220;
+                if (ma.show_controls_tip_requested) {
+                    g_tip_active = true;
+                    g_tip_start_tick = GetTickCount64();
+                }
                 if (ma.recenter_requested) {
                     g_recenter_requested.store(true);
                     g_focus_requested.store(true);
@@ -2344,31 +2012,6 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             }
 
             // Feature 2: Separated HUD Quad Layer pose (dash or floating in LOCAL space)
-            HudQuadLayerParams hud_params{};
-            const HudQuadLayerParams* hud_ptr = nullptr;
-            if (!use_cinema && g_cfg.hud_mode != 2 && g_hud_captured_this_frame && g_hud_srv && g_hud_w > 0 && g_hud_h > 0) {
-                const Quat ref_yaw = QuatConj(g_ref_inv_yaw);
-                const float dist = (g_cfg.hud_mode == 1) ? std::max(g_cfg.hud_distance, 1.00f) : g_cfg.hud_distance;
-                const Vec3 off = QuatRotate(ref_yaw, {0.0f, g_cfg.hud_height, -dist});
-                hud_params.srv = g_hud_srv;
-                hud_params.width = g_hud_w;
-                hud_params.height = g_hud_h;
-                hud_params.pose.position = {g_ref_pos.x + off.x, g_ref_pos.y + off.y, g_ref_pos.z + off.z};
-                if (g_cfg.hud_mode == 0) {
-                    // Dash mode: tilt +18 deg upward toward rider eyes
-                    const float tilt = 0.5f * (18.0f * 0.0174532925f);
-                    const Quat q_tilt{std::sin(tilt), 0.0f, 0.0f, std::cos(tilt)};
-                    const Quat q_hud = QuatNormalize(QuatMul(ref_yaw, q_tilt));
-                    hud_params.pose.orientation = {q_hud.x, q_hud.y, q_hud.z, q_hud.w};
-                } else {
-                    hud_params.pose.orientation = {ref_yaw.x, ref_yaw.y, ref_yaw.z, ref_yaw.w};
-                }
-                hud_params.size_width_m = g_cfg.hud_size;
-                hud_params.size_height_m = g_cfg.hud_size * (static_cast<float>(g_hud_h) / static_cast<float>(g_hud_w));
-                hud_ptr = &hud_params;
-            }
-
-            // Feature 3: 3D Gloved Hands + detachable arms parameters
             HandsRenderParams hands_params{};
             VrInput::GrabState grab_state{};
             g_input.GetGrabState(grab_state);
@@ -2429,11 +2072,64 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             const uint32_t* overlay_rgba = nullptr;
             uint32_t overlay_w = 0, overlay_h = 0;
             const XrPosef* overlay_pose = nullptr;
+            float overlay_width_m = 1.25f;
+            bool overlay_head_locked = false;
+            XrPosef head_overlay_pose{};
+            head_overlay_pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+            {
+                const ULONGLONG tip_now = GetTickCount64();
+                if (!g_cfg.first_run_tip_shown && !g_tip_auto_triggered && !g_menu.IsOpen()) {
+                    g_tip_auto_triggered = true;
+                    g_tip_active = true;
+                    g_tip_start_tick = tip_now;
+                }
+                if (g_tip_active) {
+                    const bool any_btn = ctrl.btn_a || ctrl.btn_b || ctrl.btn_x || ctrl.btn_y || ctrl.btn_menu
+                                      || ctrl.left_stick_click || ctrl.right_stick_click
+                                      || ctrl.left_trigger > 0.5f || ctrl.right_trigger > 0.5f;
+                    const bool grace_done = (tip_now - g_tip_start_tick) >= 400;
+                    if (g_menu.IsOpen() || (tip_now - g_tip_start_tick) >= 8000 || (grace_done && any_btn)) {
+                        g_tip_active = false;
+                        if (!g_cfg.first_run_tip_shown) {
+                            g_cfg.first_run_tip_shown = true;
+                            const std::wstring ini_p = g_exe_dir + L"\\TT3VR.ini";
+                            WritePrivateProfileStringW(L"VR", L"FirstRunTipShown", L"1", ini_p.c_str());
+                            Log::Line("[menu] First-run controls tip dismissed; saved FirstRunTipShown=1");
+                        }
+                    }
+                }
+            }
             if (g_menu.IsOpen()) {
                 overlay_rgba = g_menu.Render(g_cfg, !use_cinema, g_last_state_reason);
                 overlay_w = VrMenu::kWidth;
                 overlay_h = VrMenu::kHeight;
                 overlay_pose = &g_menu.OverlayPose();
+            } else if (g_tip_active) {
+                overlay_rgba = g_menu.RenderControlsTip(overlay_w, overlay_h);
+                head_overlay_pose.position = {0.0f, -0.18f, -1.25f};
+                overlay_pose = &head_overlay_pose;
+                overlay_width_m = 0.88f;
+                overlay_head_locked = true;
+            } else if (g_cfg.show_fps_overlay) {
+                static ULONGLONG last_fps_draw = 0;
+                static const uint32_t* cached_fps_rgba = nullptr;
+                static uint32_t cached_fps_w = 0, cached_fps_h = 0;
+                const ULONGLONG fps_now = GetTickCount64();
+                if (!cached_fps_rgba || (fps_now - last_fps_draw) >= 250) {
+                    last_fps_draw = fps_now;
+                    cached_fps_rgba = g_menu.RenderFpsHud(
+                        static_cast<float>(g_xr.LastFps()),
+                        static_cast<float>(g_xr.LastCpuFrameMs()),
+                        static_cast<float>(g_xr.LastGpuGameMs()),
+                        cached_fps_w, cached_fps_h);
+                }
+                overlay_rgba = cached_fps_rgba;
+                overlay_w = cached_fps_w;
+                overlay_h = cached_fps_h;
+                head_overlay_pose.position = {-0.40f, 0.30f, -1.25f};
+                overlay_pose = &head_overlay_pose;
+                overlay_width_m = 0.30f;
+                overlay_head_locked = true;
             }
 
             ID3D11Texture2D* bb = nullptr;
@@ -2536,11 +2232,10 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                         }
                     }
                 }
-                DisableVrsUnderLock();  // never blit/sharpen with VRS bound
-                const bool submit_dual = (!use_cinema && g_cfg.stereo_mode == 1 && g_dual_left_captured && DualStereoSettled());
+                const bool submit_dual = (!use_cinema && g_features.dual_stereo_ok && g_dual_left_captured && DualStereoSettled());
                 if (trace_p < 5) {
-                    Log::Line("[trace] Present#%d submitting (dual=%d cinema=%d hud=%d hands=%d)",
-                              trace_p, submit_dual ? 1 : 0, use_cinema ? 1 : 0, hud_ptr ? 1 : 0,
+                    Log::Line("[trace] Present#%d submitting (dual=%d cinema=%d hands=%d)",
+                              trace_p, submit_dual ? 1 : 0, use_cinema ? 1 : 0,
                               (hands_params.visible || hands_params.arms_visible) ? 1 : 0);
                 }
                 if (submit_dual) {
@@ -2554,13 +2249,15 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     g_xr.SubmitDualEyesAndEndFrame(bb, p0, p1,
                                                    g_cfg.fxaa_enabled, g_cfg.sharpen_strength,
                                                    overlay_rgba, overlay_w, overlay_h, overlay_pose,
-                                                   vignette_now, hud_ptr, &hands_params);
+                                                   vignette_now, &hands_params,
+                                                   overlay_width_m, overlay_head_locked);
                 } else {
                     g_dual_left_captured = false;
                     g_xr.SubmitEyeAndEndFrame(bb, eye, pose, use_cinema,
                                               g_cfg.fxaa_enabled, g_cfg.sharpen_strength,
                                               overlay_rgba, overlay_w, overlay_h, overlay_pose,
-                                              vignette_now, hud_ptr, &hands_params);
+                                              vignette_now, &hands_params,
+                                              overlay_width_m, overlay_head_locked);
                 }
                 if (trace_p < 5) {
                     Log::Line("[trace] Present#%d submit complete", trace_p);
@@ -2686,15 +2383,19 @@ DWORD WINAPI InitThread(LPVOID) {
     HMODULE game_mod = GetModuleHandleW(nullptr);
     PeFingerprint fp{};
     if (!ReadPeFingerprint(game_mod, fp) || !fp.Matches(kSteamProfile_20241212.Fingerprint)) {
-        Log::Line("[build] ERROR: TT3.exe fingerprint mismatch (0x%08X / 0x%08X / 0x%08X); staying dormant",
+        Log::Line("[build] WARNING: TT3.exe fingerprint differs (0x%08X / 0x%08X / 0x%08X); running AOB fallback scanner",
                   fp.TimeDateStamp, fp.SizeOfImage, fp.CheckSum);
-        return 0;
     }
 
     g_offsets = kSteamProfile_20241212.Offsets;
+    g_features = VerifyOrResolveOffsets(game_mod, g_offsets);
+    if (!g_features.camera_ok) {
+        Log::Line("[aob] ERROR: Core camera offsets could not be verified or relocated; staying dormant safely");
+        return 0;
+    }
     const auto base = reinterpret_cast<std::uintptr_t>(game_mod);
     g_game_base = base;
-    {
+    if (g_features.aa_cvar_ok) {
         std::int32_t init_aa = -1;
         if (SafeRead(g_game_base + g_offsets.aa_cvar_value_rva, init_aa) && init_aa >= 1 && init_aa <= 3) {
             g_desired_game_aa.store(init_aa);
@@ -2707,24 +2408,25 @@ DWORD WINAPI InitThread(LPVOID) {
             Log::Line("[render] startup game AA cvar = %d; desired from ini = %d (%s)", init_aa, desired, GameAaName(desired));
         }
     }
-    g_node_transforms_static = base + g_offsets.node_transforms_ptr_rva;
-    g_game_engine_static = base + g_offsets.game_engine_ptr_rva;
-    g_gui_manager_static = base + g_offsets.gui_manager_ptr_rva;
-    g_playall_engine_static = base + g_offsets.playall_game_engine_ptr_rva;
-    g_lock_culling_query = reinterpret_cast<const bool*>(base + g_offsets.lock_culling_query_rva);
-    g_set_view_projection = reinterpret_cast<SetViewProjectionFn>(base + g_offsets.set_view_projection_rva);
-    g_rebuild_frustum = reinterpret_cast<RebuildFrustumFn>(base + g_offsets.rebuild_frustum_rva);
-    g_get_video_device = reinterpret_cast<GetVideoDeviceFn>(base + g_offsets.get_video_device_rva);
-    g_set_device_reset_needed = reinterpret_cast<Dx11SetDeviceResetNeededFn>(base + g_offsets.dx11_set_device_reset_needed_rva);
-    g_render_layer_static = base + g_offsets.render_layer_ptr_rva;
-    g_render_layer_flush = reinterpret_cast<RenderLayerFlushFn>(base + g_offsets.render_layer_flush_rva);
-    g_render_pass_pool_count_addr = base + g_offsets.render_pass_pool_count_rva;
-    g_dx11_lock_context = reinterpret_cast<VideoDeviceLockCtxFn>(base + g_offsets.dx11_lock_context_rva);
-    g_dx11_unlock_context = reinterpret_cast<VideoDeviceLockCtxFn>(base + g_offsets.dx11_unlock_context_rva);
-    g_game_context_static = base + g_offsets.game_context_ptr_rva;
-    g_ux_manager_static = base + g_offsets.ux_manager_ptr_rva;
-    g_ktu_get_player = reinterpret_cast<KtuGetPlayerFn>(base + g_offsets.ktu_get_player_rva);
-    g_actor_get_world_matrix = reinterpret_cast<ActorGetWorldMatrixFn>(base + g_offsets.actor_get_world_matrix_rva);
+    auto opt_addr = [base](std::uint32_t rva) -> std::uintptr_t { return rva ? (base + rva) : 0; };
+    g_node_transforms_static = opt_addr(g_offsets.node_transforms_ptr_rva);
+    g_game_engine_static = opt_addr(g_offsets.game_engine_ptr_rva);
+    g_gui_manager_static = opt_addr(g_offsets.gui_manager_ptr_rva);
+    g_playall_engine_static = opt_addr(g_offsets.playall_game_engine_ptr_rva);
+    g_lock_culling_query = g_offsets.lock_culling_query_rva ? reinterpret_cast<const bool*>(base + g_offsets.lock_culling_query_rva) : nullptr;
+    g_set_view_projection = g_offsets.set_view_projection_rva ? reinterpret_cast<SetViewProjectionFn>(base + g_offsets.set_view_projection_rva) : nullptr;
+    g_rebuild_frustum = g_offsets.rebuild_frustum_rva ? reinterpret_cast<RebuildFrustumFn>(base + g_offsets.rebuild_frustum_rva) : nullptr;
+    g_get_video_device = g_offsets.get_video_device_rva ? reinterpret_cast<GetVideoDeviceFn>(base + g_offsets.get_video_device_rva) : nullptr;
+    g_set_device_reset_needed = g_offsets.dx11_set_device_reset_needed_rva ? reinterpret_cast<Dx11SetDeviceResetNeededFn>(base + g_offsets.dx11_set_device_reset_needed_rva) : nullptr;
+    g_render_layer_static = opt_addr(g_offsets.render_layer_ptr_rva);
+    g_render_layer_flush = g_offsets.render_layer_flush_rva ? reinterpret_cast<RenderLayerFlushFn>(base + g_offsets.render_layer_flush_rva) : nullptr;
+    g_render_pass_pool_count_addr = opt_addr(g_offsets.render_pass_pool_count_rva);
+    g_dx11_lock_context = g_offsets.dx11_lock_context_rva ? reinterpret_cast<VideoDeviceLockCtxFn>(base + g_offsets.dx11_lock_context_rva) : nullptr;
+    g_dx11_unlock_context = g_offsets.dx11_unlock_context_rva ? reinterpret_cast<VideoDeviceLockCtxFn>(base + g_offsets.dx11_unlock_context_rva) : nullptr;
+    g_game_context_static = opt_addr(g_offsets.game_context_ptr_rva);
+    g_ux_manager_static = opt_addr(g_offsets.ux_manager_ptr_rva);
+    g_ktu_get_player = g_offsets.ktu_get_player_rva ? reinterpret_cast<KtuGetPlayerFn>(base + g_offsets.ktu_get_player_rva) : nullptr;
+    g_actor_get_world_matrix = g_offsets.actor_get_world_matrix_rva ? reinterpret_cast<ActorGetWorldMatrixFn>(base + g_offsets.actor_get_world_matrix_rva) : nullptr;
 
     if (MH_Initialize() != MH_OK) {
         Log::Line("[hook] ERROR: MH_Initialize failed");
@@ -2732,6 +2434,7 @@ DWORD WINAPI InitThread(LPVOID) {
     }
 
     auto hook = [base](std::uint32_t rva, void* detour, void** orig, const char* name) -> bool {
+        if (rva == 0) { Log::Line("[hook] Skipping %s (offset unresolved)", name); return false; }
         void* target = reinterpret_cast<void*>(base + rva);
         if (MH_CreateHook(target, detour, orig) != MH_OK || MH_EnableHook(target) != MH_OK) {
             Log::Line("[hook] ERROR: failed to hook %s at %p", name, target);
@@ -2745,10 +2448,12 @@ DWORD WINAPI InitThread(LPVOID) {
               reinterpret_cast<void**>(&g_orig_do_update), "Renderer::DoUpdate")) return 0;
     if (!hook(g_offsets.init_from_camera_rva, reinterpret_cast<void*>(&InitFromCameraDetour),
               reinterpret_cast<void**>(&g_orig_init_from_camera), "ViewContext::InitFromCamera")) return 0;
-    if (!hook(g_offsets.helmet_placement_rva, reinterpret_cast<void*>(&HelmetPlacementDetour),
-              reinterpret_cast<void**>(&g_orig_helmet_placement), "HelmetPlacement")) return 0;
-    if (!hook(g_offsets.actor_set_world_matrix_rva, reinterpret_cast<void*>(&ActorSetWorldMatrixDetour),
-              reinterpret_cast<void**>(&g_orig_actor_set_world_matrix), "Actor::SetWorldMatrix")) return 0;
+    if (g_features.helmet_ok) {
+        hook(g_offsets.helmet_placement_rva, reinterpret_cast<void*>(&HelmetPlacementDetour),
+             reinterpret_cast<void**>(&g_orig_helmet_placement), "HelmetPlacement");
+        hook(g_offsets.actor_set_world_matrix_rva, reinterpret_cast<void*>(&ActorSetWorldMatrixDetour),
+             reinterpret_cast<void**>(&g_orig_actor_set_world_matrix), "Actor::SetWorldMatrix");
+    }
     if (!hook(g_offsets.deferred_render_gbuffer_rva, reinterpret_cast<void*>(&RenderGBufferDetour),
               reinterpret_cast<void**>(&g_orig_render_gbuffer), "DeferredRenderLoop::RenderGBuffer (scene detect)")) {
         Log::Line("[hook] WARNING: RenderGBuffer scene-detect hook failed");
@@ -2758,7 +2463,6 @@ DWORD WINAPI InitThread(LPVOID) {
         Log::Line("[hook] WARNING: DeferredRenderLoop::Render hook failed; dual-eye stereo will fall back to AFR");
     }
     // Note: VRS (RenderGBuffer / ToneMapper::Render) and HUD (HudRenderer::Render / OMSetRenderTargets)
-    // hooks are installed lazily by SyncFeatureHooks() only when enabled in TT3VR.ini or the VR menu.
     if (g_cfg.force_vr_resolution) {
         hook(g_offsets.dx11_device_reset_window_rva, reinterpret_cast<void*>(&Dx11DeviceResetWindowDetour),
              reinterpret_cast<void**>(&g_orig_dx11_device_reset_window), "VideoDeviceDX11Windows::DeviceReset");

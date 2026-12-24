@@ -21,14 +21,6 @@
 
 namespace tt3_vr {
 
-struct HudQuadLayerParams {
-    ID3D11ShaderResourceView* srv = nullptr;
-    uint32_t width = 0;
-    uint32_t height = 0;
-    XrPosef pose{};
-    float size_width_m = 0.75f;
-    float size_height_m = 0.42f;
-};
 
 struct EyePoseState {
     XrPosef pose{};
@@ -107,8 +99,9 @@ public:
                               uint32_t overlay_h = 0,
                               const XrPosef* overlay_pose = nullptr,
                               float vignette_strength = 0.0f,
-                              const HudQuadLayerParams* hud_layer = nullptr,
-                              const HandsRenderParams* hands_params = nullptr);
+                              const HandsRenderParams* hands_params = nullptr,
+                              float overlay_width_m = 1.25f,
+                              bool overlay_head_locked = false);
 
     // Same-frame dual-eye stereo: captures Eye 0 (Left) backbuffer into a persistent GPU texture
     // between Pass 0 and Pass 1, then submits both Left and Right eyes in one xrEndFrame.
@@ -123,11 +116,14 @@ public:
                                    uint32_t overlay_h = 0,
                                    const XrPosef* overlay_pose = nullptr,
                                    float vignette_strength = 0.0f,
-                                   const HudQuadLayerParams* hud_layer = nullptr,
-                                   const HandsRenderParams* hands_params = nullptr);
+                                   const HandsRenderParams* hands_params = nullptr,
+                                   float overlay_width_m = 1.25f,
+                                   bool overlay_head_locked = false);
     void RecordDualCpuTimings(double eye0_ms, double eye1_ms);
     void MarkDualEye0GpuEnd();
     double LastGpuGameMs() const { return last_gpu_game_ms_; }
+    double LastCpuFrameMs() const { return last_cpu_frame_ms_; }
+    double LastFps() const { return last_fps_; }
     double RuntimeRefreshHz() const { return runtime_refresh_hz_; }
 
     // Latest predicted poses/FOVs for the next game frame.
@@ -159,7 +155,6 @@ private:
     void SyncActions(XrTime predicted_display_time);
     void ApplyPendingHaptics();
     bool EnsureOverlaySwapchain(uint32_t w, uint32_t h);
-    bool EnsureHudSwapchain(uint32_t w, uint32_t h);
     bool EnsureStagingCopy(ID3D11Texture2D* backbuffer);
     bool EnsureLeftEyeCopy(ID3D11Texture2D* backbuffer);
     bool EnsurePerfQueries();
@@ -187,8 +182,9 @@ private:
                              uint32_t overlay_h,
                              const XrPosef* overlay_pose,
                              float vignette_strength,
-                             const HudQuadLayerParams* hud_layer,
-                             const HandsRenderParams* hands_params);
+                             const HandsRenderParams* hands_params,
+                             float overlay_width_m,
+                             bool overlay_head_locked);
 
     HMODULE loader_mod_ = nullptr;
     PFN_xrGetInstanceProcAddr pfn_get_proc_ = nullptr;
@@ -242,6 +238,7 @@ private:
     XrSystemId system_id_ = XR_NULL_SYSTEM_ID;
     XrSession session_ = XR_NULL_HANDLE;
     XrSpace local_space_ = XR_NULL_HANDLE;
+    XrSpace view_space_ = XR_NULL_HANDLE;
     XrSessionState session_state_ = XR_SESSION_STATE_UNKNOWN;
 
     uint32_t rec_width_ = 0;
@@ -264,13 +261,6 @@ private:
     uint32_t overlay_h_ = 0;
     bool overlay_is_bgra_ = false;
     std::vector<uint32_t> overlay_scratch_;
-
-    // Dedicated HUD Quad Swapchain (Feature 2: Dash / Floating HUD)
-    XrSwapchain hud_sc_ = XR_NULL_HANDLE;
-    std::vector<XrSwapchainImageD3D11KHR> hud_images_;
-    std::vector<ID3D11RenderTargetView*> hud_rtvs_;
-    uint32_t hud_w_ = 0;
-    uint32_t hud_h_ = 0;
 
     // Dedicated 16:9 cinema quad swapchain (menus, logos, intros, replays)
     bool cinema_crop_16x9_ = false;
@@ -384,6 +374,8 @@ private:
     double last_eye1_cpu_ms_ = 0.0;
     bool has_dual_cpu_ms_ = false;
     double last_gpu_game_ms_ = 0.0;
+    double last_cpu_frame_ms_ = 0.0;
+    double last_fps_ = 0.0;
     double runtime_refresh_hz_ = 0.0;
     bool logged_runtime_hz_ = false;
     bool shutdown_permanent_ = false;

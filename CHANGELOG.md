@@ -22,6 +22,11 @@ First packaged beta release.
 - **OpenXR init retries & disconnect recovery** when the headset isn't ready at launch or reconnects mid-session.
 - **TT3 VR Launcher, NSIS installer (`TT3VR-Setup.exe`), and portable zip** with automatic Steam detection, `version.dll` backup/restore, graphics presets, and GitHub Actions release workflow.
 - **Opt-in verbose logging** (`[VR] VerboseLog=0`): keeps startup, state transitions, errors, and periodic FPS/GPU timings while silencing noisy per-2s `[detect] tick` and `[sync]` lines unless enabled.
+- **One-time headset controls tip** (`[VR] FirstRunTipShown=0`): floats a head-locked quick controls banner (`L3+R3`, `L3 tap`, `L3 hold`, `F10`) for 8 s or until any button press, persists `FirstRunTipShown=1`, and can be replayed via **Show controls tip** on the Advanced menu page.
+- **Optional in-headset FPS / frametime counter** (`[VR] ShowFpsOverlay=0`): toggleable from the Advanced VR menu for a compact corner readout of FPS, CPU ms, and GPU ms.
+- **Launcher `Config.json` pre-flight check**: inspects `%APPDATA%\TT Isle of Man Ride on the Edge 3\Config.json` for VR-unfriendly settings (`AntiAliasing`, `DynamicResolution`, `VSynch`, `WindowStyle`, `MotionBlur`, `DepthOfField`) with a one-click fix that backs up `Config.json.tt3vr-bak` first.
+- **Patch-resilient offset verification (`src/vr/vr_aob.h`)**: verifies critical code and data RVAs at startup with byte-pattern checks, falls back to `.text` AOB scanning if a game patch shifts offsets, and cleanly disables only any unresolved feature instead of crashing.
+- **Dead-code cleanup & release-script hardening**: removed unused NVAPI VRS foveation, Dash HUD capture, and AFR fallback paths (keeping legacy INI keys tolerated); `scripts/build-release.sh` now always rebuilds `TT3VR.asi` and `TT3VR-Launcher.exe` from source and verifies packaged SHA256 hashes.
 
 ### Fixed
 - sRGB double-gamma washout and intro/menu double-image issues.

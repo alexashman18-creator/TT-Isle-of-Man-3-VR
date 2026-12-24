@@ -54,6 +54,8 @@ constexpr const char* kDefaultVrIni =
     "ProjectionToggleKeyVK=0x78\r\n"
     "LogIntervalMs=2000\r\n"
     "VerboseLog=0\r\n"
+    "FirstRunTipShown=0\r\n"
+    "ShowFpsOverlay=0\r\n"
     "\r\n"
     "[Controller]\r\n"
     "Enabled=1\r\n"
@@ -263,6 +265,8 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     const int log_ms = ReadIntHexOrDec(L"VR", L"LogIntervalMs", 2000, p);
     c.log_interval_ms = static_cast<unsigned int>(std::clamp(log_ms, 250, 60000));
     c.verbose_log = ReadIntHexOrDec(L"VR", L"VerboseLog", 0, p) != 0;
+    c.first_run_tip_shown = ReadIntHexOrDec(L"VR", L"FirstRunTipShown", 0, p) != 0;
+    c.show_fps_overlay = ReadIntHexOrDec(L"VR", L"ShowFpsOverlay", 0, p) != 0;
 
     c.controller_enabled = ReadIntHexOrDec(L"Controller", L"Enabled", 1, p) != 0;
     c.controller_slot = std::clamp(ReadIntHexOrDec(L"Controller", L"Slot", 0, p), 0, 3);
@@ -430,6 +434,8 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteFloat(L"VR", L"SeatOffsetUp", c.seat_offset_up, p);
     WriteFloat(L"VR", L"SeatOffsetRight", c.seat_offset_right, p);
     WriteInt(L"VR", L"FXAA", c.fxaa_enabled ? 1 : 0, p);
+    WriteInt(L"VR", L"FirstRunTipShown", c.first_run_tip_shown ? 1 : 0, p);
+    WriteInt(L"VR", L"ShowFpsOverlay", c.show_fps_overlay ? 1 : 0, p);
     WriteFloat(L"VR", L"Sharpen", c.sharpen_strength, p);
     {
         static const wchar_t* kGameAaNames[4] = {L"Off", L"FXAA", L"TAA", L"FXAA_TAA"};

@@ -45,6 +45,8 @@ struct VrConfig {
     int menu_toggle_key_vk = 0x77;       // VK_F8
     unsigned int log_interval_ms = 2000;
     bool verbose_log = false;            // Opt-in periodic [detect] tick & [sync] jitter logging
+    bool first_run_tip_shown = false;    // One-time headset controls tip (FirstRunTipShown=0|1)
+    bool show_fps_overlay = false;       // Optional corner FPS / CPU ms / GPU ms HUD (ShowFpsOverlay=0|1)
 
     // [Controller] Quest 3 OpenXR -> XInput emulation + Haptics
     bool controller_enabled = true;

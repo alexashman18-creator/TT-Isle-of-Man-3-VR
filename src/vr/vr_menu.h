@@ -17,6 +17,7 @@ struct VrMenuActions {
     bool save_requested = false;
     bool arm_calib_saved = false;   // manual arm calibration finished: persist cfg to TT3VR.ini
     bool arm_calib_haptic = false;  // manual arm calibration finished: short confirm pulse
+    bool show_controls_tip_requested = false;  // re-display the headset controls tip
 };
 
 class VrMenu {
@@ -35,6 +36,9 @@ public:
 
     // Renders/returns pointer to RGBA8 pixel buffer (kWidth * kHeight).
     const uint32_t* Render(const VrConfig& cfg, bool gameplay_vr_active, const char* state_label);
+    // Compact head-locked overlays rendered when the VR menu is closed.
+    const uint32_t* RenderControlsTip(uint32_t& out_w, uint32_t& out_h);
+    const uint32_t* RenderFpsHud(float fps, float cpu_ms, float gpu_ms, uint32_t& out_w, uint32_t& out_h);
     const XrPosef& OverlayPose() const { return overlay_pose_; }
 
     void SetStatusMessage(const char* msg);
@@ -70,6 +74,8 @@ private:
     float calib_scale_ = 0.0f;
     const uint32_t* RenderArmCalibration(const VrConfig& cfg);
     std::vector<uint32_t> pixels_;
+    std::vector<uint32_t> tip_pixels_;
+    std::vector<uint32_t> fps_pixels_;
     std::string status_msg_;
     uint64_t status_expire_tick_ = 0;
 

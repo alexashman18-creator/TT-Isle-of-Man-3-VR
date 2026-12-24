@@ -116,6 +116,7 @@ enum MenuItemId {
     ITEM_FXAA,
     ITEM_SHARPEN,
     ITEM_AUTO_SWITCH,
+    ITEM_FPS_OVERLAY,
     // View & Seat
     ITEM_ADV_HDR_VIEW,
     ITEM_IPD_SCALE,
@@ -149,6 +150,7 @@ enum MenuItemId {
     ITEM_HAPTICS_KERB,
     ITEM_HAPTICS_SLIP,
     ITEM_HAPTICS_LANDING,
+    ITEM_SHOW_CONTROLS_TIP,
     ITEM_ADV_SAVE,
 };
 
@@ -182,6 +184,7 @@ constexpr MenuEntry kAdvEntries[] = {
     {ITEM_FXAA,                 "EXTRA EDGE SMOOTH (MOD)",  "Optional 2nd FXAA pass in VR blit. Keep OFF when Game AA is ON", false},
     {ITEM_SHARPEN,              "CAS SHARPENING",           "Noise-gated sharpening (0.35-0.45 avoids foliage grain)", false},
     {ITEM_AUTO_SWITCH,          "AUTO CINEMA/VR",           "Switch to flat 2D screen in menus and map automatically", false},
+    {ITEM_FPS_OVERLAY,          "FPS / FRAMETIME HUD",      "Show compact corner FPS, CPU ms and GPU ms readout in headset", false},
     {ITEM_ADV_HDR_VIEW,         "-- VIEW & SEAT --",        "", true},
     {ITEM_IPD_SCALE,            "IPD DEPTH SCALE",          "First-person 3D depth multiplier (third-person uses natural 1.0x)", false},
     {ITEM_FOV_MUL,              "FOV MULTIPLIER",           "Fine-tune VR field of view", false},
@@ -211,6 +214,7 @@ constexpr MenuEntry kAdvEntries[] = {
     {ITEM_HAPTICS_KERB,         "KERB RUMBLE",              "Sharp jolt when riding over track kerbs", false},
     {ITEM_HAPTICS_SLIP,         "TYRE SLIP RUMBLE",         "Buzz when tyres break traction", false},
     {ITEM_HAPTICS_LANDING,      "LANDING IMPACT",           "Heavy thud after crests and jumps", false},
+    {ITEM_SHOW_CONTROLS_TIP,    "SHOW CONTROLS TIP",        "Show the quick headset controls banner again", false},
     {ITEM_ADV_SAVE,             "SAVE TO TT3VR.INI",        "Save all current settings to disk", false},
 };
 
@@ -637,6 +641,10 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 cfg.auto_switch_vr = !cfg.auto_switch_vr;
                 changed = true;
                 break;
+            case ITEM_FPS_OVERLAY:
+                cfg.show_fps_overlay = !cfg.show_fps_overlay;
+                changed = true;
+                break;
             case ITEM_IPD_SCALE:
                 cfg.ipd_scale = std::clamp(cfg.ipd_scale + delta * 0.05f, 0.50f, 2.00f);
                 changed = true;
@@ -731,6 +739,12 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
             case ITEM_HAPTICS_LANDING:
                 cfg.haptics_landing_strength = std::clamp(cfg.haptics_landing_strength + delta * 0.05f, 0.0f, 1.0f);
                 changed = true;
+                break;
+            case ITEM_SHOW_CONTROLS_TIP:
+                if (press_a) {
+                    act.show_controls_tip_requested = true;
+                    Close();
+                }
                 break;
             case ITEM_ADV_SAVE:
                 if (press_a) {
@@ -1151,6 +1165,10 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_AUTO_SWITCH:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.auto_switch_vr ? "ON" : "OFF");
                 break;
+            case ITEM_FPS_OVERLAY:
+                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.show_fps_overlay ? "ON" : "OFF");
+                val_col = cfg.show_fps_overlay ? RGBA(105, 240, 174) : RGBA(180, 192, 210);
+                break;
             case ITEM_IPD_SCALE:
                 std::snprintf(valbuf, sizeof(valbuf), "< %.2fX >", cfg.ipd_scale);
                 break;
@@ -1223,6 +1241,10 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
             case ITEM_HAPTICS_LANDING:
                 std::snprintf(valbuf, sizeof(valbuf), "< %d%% >", static_cast<int>(cfg.haptics_landing_strength * 100.0f + 0.5f));
                 break;
+            case ITEM_SHOW_CONTROLS_TIP:
+                std::snprintf(valbuf, sizeof(valbuf), "[ PRESS A ]");
+                val_col = RGBA(120, 200, 255);
+                break;
             case ITEM_ADV_SAVE:
                 std::snprintf(valbuf, sizeof(valbuf), "[ PRESS A ]");
                 val_col = RGBA(105, 240, 174);
@@ -1270,6 +1292,77 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
 
     dirty_ = false;
     return pixels_.data();
+}
+
+
+namespace {
+void BufFillRect(std::vector<uint32_t>& buf, int bw, int bh, int x, int y, int w, int h, uint32_t col) {
+    int x0 = std::max(0, x), y0 = std::max(0, y);
+    int x1 = std::min(bw, x + w), y1 = std::min(bh, y + h);
+    for (int py = y0; py < y1; ++py) {
+        uint32_t* row = buf.data() + static_cast<size_t>(py) * bw;
+        for (int px = x0; px < x1; ++px) row[px] = col;
+    }
+}
+void BufOutline(std::vector<uint32_t>& buf, int bw, int bh, int x, int y, int w, int h, int t, uint32_t col) {
+    BufFillRect(buf, bw, bh, x, y, w, t, col);
+    BufFillRect(buf, bw, bh, x, y + h - t, w, t, col);
+    BufFillRect(buf, bw, bh, x, y, t, h, col);
+    BufFillRect(buf, bw, bh, x + w - t, y, t, h, col);
+}
+void BufText(std::vector<uint32_t>& buf, int bw, int bh, int x, int y, const char* txt, int scale, uint32_t col) {
+    int cx = x;
+    for (const char* p = txt; *p; ++p) {
+        char c = *p;
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        if (c >= 32 && c <= 95) {
+            const uint8_t* g = kFont5x7[c - 32];
+            for (int r = 0; r < 7; ++r) {
+                for (int col_i = 0; col_i < 5; ++col_i) {
+                    if (g[r] & (1u << (4 - col_i))) {
+                        BufFillRect(buf, bw, bh, cx + col_i * scale, y + r * scale, scale, scale, col);
+                    }
+                }
+            }
+        }
+        cx += 6 * scale;
+    }
+}
+}  // namespace
+
+const uint32_t* VrMenu::RenderControlsTip(uint32_t& out_w, uint32_t& out_h) {
+    constexpr int W = 768, H = 224;
+    out_w = W;
+    out_h = H;
+    if (tip_pixels_.size() != static_cast<size_t>(W) * H) {
+        tip_pixels_.assign(static_cast<size_t>(W) * H, RGBA(14, 18, 28, 232));
+        BufOutline(tip_pixels_, W, H, 0, 0, W, H, 3, RGBA(80, 175, 255, 255));
+        BufFillRect(tip_pixels_, W, H, 3, 3, W - 6, 40, RGBA(24, 42, 72, 245));
+        BufText(tip_pixels_, W, H, 22, 13, "TT3 VR  -  QUICK CONTROLS", 3, RGBA(255, 255, 255, 255));
+        BufText(tip_pixels_, W, H, 24, 58,  "L3 + R3 (BOTH STICKS)  :  OPEN / CLOSE VR MENU", 2, RGBA(120, 230, 255, 255));
+        BufText(tip_pixels_, W, H, 24, 90,  "L3 SHORT CLICK         :  CYCLE CAMERA VIEW", 2, RGBA(235, 240, 248, 255));
+        BufText(tip_pixels_, W, H, 24, 122, "L3 HOLD (0.6 S)        :  OPEN IN-GAME MAP", 2, RGBA(235, 240, 248, 255));
+        BufText(tip_pixels_, W, H, 24, 154, "F10 (KEYBOARD)         :  RECENTER VR VIEW", 2, RGBA(235, 240, 248, 255));
+        BufText(tip_pixels_, W, H, 24, 192, "PRESS ANY BUTTON TO DISMISS  (AUTO-HIDES IN 8 S)", 2, RGBA(155, 175, 200, 255));
+    }
+    return tip_pixels_.data();
+}
+
+const uint32_t* VrMenu::RenderFpsHud(float fps, float cpu_ms, float gpu_ms, uint32_t& out_w, uint32_t& out_h) {
+    constexpr int W = 352, H = 96;
+    out_w = W;
+    out_h = H;
+    fps_pixels_.assign(static_cast<size_t>(W) * H, RGBA(10, 14, 22, 205));
+    BufOutline(fps_pixels_, W, H, 0, 0, W, H, 2, RGBA(70, 130, 200, 220));
+    char line1[64], line2[64];
+    std::snprintf(line1, sizeof(line1), "FPS  %5.1f", fps);
+    std::snprintf(line2, sizeof(line2), "CPU %4.1fMS  GPU %4.1fMS", cpu_ms, gpu_ms);
+    const uint32_t fps_col = (fps >= 69.5f) ? RGBA(105, 240, 174, 255)
+                           : (fps >= 58.0f) ? RGBA(255, 220, 100, 255)
+                                            : RGBA(255, 110, 110, 255);
+    BufText(fps_pixels_, W, H, 18, 16, line1, 3, fps_col);
+    BufText(fps_pixels_, W, H, 18, 58, line2, 2, RGBA(220, 232, 245, 255));
+    return fps_pixels_.data();
 }
 
 }  // namespace tt3_vr
