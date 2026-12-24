@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Builds TT3VR.asi, the launcher, the NSIS installer and the portable zip.
-# Usage: scripts/build-release.sh [version]      (default 0.4.0)
+# Usage: scripts/build-release.sh [version]      (default 0.4.1)
 # Needs: cmake, ninja, mingw-w64, makensis, zip, python3, curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="${1:-${TT3VR_VERSION:-0.4.0}}"
+VERSION="${1:-${TT3VR_VERSION:-0.4.1}}"
 REL=artifacts/release
 STAGE="$REL/stage/TT3VR-v${VERSION}-portable"
 

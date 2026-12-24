@@ -4,6 +4,8 @@ All notable changes to TT3 VR are listed here.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-24
+
 ### Fixed
 - Fixed startup/post-reset blur by re-applying the game's full `GraphicOptions::Apply` pass (AntiAliasing, MotionBlur, SharpenRadiusFactor, SSAO/SSR, and PostProcessManager Dof/ColorGrading/Vignette) alongside the AA state bounce once riding begins.
 - **In-game rider arms default & AI-rider visibility fix**: renamed `ArmMode` to `ingame` (default, real motorcyclist `arms_only` mesh on the handlebars) vs `generated` (optional Touch VR fallback; legacy `static`/`free` INI values remain accepted), disabled generated arms in `ingame` mode, marked inapplicable arm/grab/calibration settings as `N/A` in the VR menu, filtered `HelmetPlacementDetour`/`UpdateRiderArmsVisibility` to local Player 0 (`bike+0xA60 != 0 && bike+0x784 == 0`) so AI riders no longer clobber `g_in_helmet_view` or drop the `arms_only` restore state, and added an active visibility guard ensuring Player 0's `arms_only` view-0 flag (`0x0010`) stays set in first-person `ingame` mode.

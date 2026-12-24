@@ -17,7 +17,7 @@
 #include <cwchar>
 #include <algorithm>
 
-#define TT3VR_VERSION L"0.4.0"
+#define TT3VR_VERSION L"0.4.1"
 static const wchar_t* kAppId = L"1924170";
 
 enum {
@@ -353,7 +353,7 @@ static void DoInstall() {
     }
     if (Exists(IniPath())) Log(L"Kept existing TT3VR.ini (your settings are preserved).");
     else { EnsureIni(); Log(L"Wrote default TT3VR.ini"); }
-    WriteAllText(marker, std::string("TT3VR ") + "0.4.0" + "\r\nversion.dll.tt3vr-bak = backup of a pre-existing version.dll (restored on uninstall)\r\n");
+    WriteAllText(marker, std::string("TT3VR ") + "0.4.1" + "\r\nversion.dll.tt3vr-bak = backup of a pre-existing version.dll (restored on uninstall)\r\n");
     (void)ours;
     Log(std::wstring(update ? L"Updated" : L"Installed") + L" TT3VR " TT3VR_VERSION L" in " + g_gameDir);
     RefreshStatus();
@@ -649,7 +649,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmd, int show) {
             if (okAll) okAll = CopyFileW(Join(g_payloadDir, L"TT3VR.asi").c_str(), Join(g_gameDir, L"TT3VR.asi").c_str(), FALSE);
             if (okAll) okAll = CopyFileW(Join(g_payloadDir, L"openxr_loader.dll").c_str(), Join(g_gameDir, L"openxr_loader.dll").c_str(), FALSE);
             if (okAll && !Exists(IniPath())) EnsureIni();
-            if (okAll) WriteAllText(MarkerPath(), "TT3VR 0.4.0\r\n");
+            if (okAll) WriteAllText(MarkerPath(), "TT3VR 0.4.1\r\n");
             rc = okAll ? 0 : 3;
         } else if (action == L"uninstall") {
             DeleteFileW(Join(g_gameDir, L"TT3VR.asi").c_str());
