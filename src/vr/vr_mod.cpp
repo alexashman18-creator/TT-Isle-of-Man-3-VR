@@ -1675,6 +1675,23 @@ struct RiderArmsHideState {
 };
 RiderArmsHideState g_rider_arms_hide;
 
+// Identify local Player 0's rider in HelmetPlacement (0x5A3B30).
+// HelmetPlacement runs for every rider in the race (player + AI / split-screen).
+// Only Player 0's bike (rider+0x38) has a non-null camera manager (bike+0xA60) and view index 0 (bike+0x784).
+bool IsLocalPlayerRider(std::uintptr_t rider) {
+    constexpr std::uintptr_t kRiderBikeOff = 0x38u;
+    constexpr std::uintptr_t kBikeViewIdxOff = 0x784u;
+    constexpr std::uintptr_t kBikeCamMgrOff = 0xA60u;
+    if (rider < 0x10000u) return false;
+    std::uintptr_t bike = 0;
+    if (!SafeRead(rider + kRiderBikeOff, bike) || bike < 0x10000u) return false;
+    std::uintptr_t cam_mgr = 0;
+    if (!SafeRead(bike + kBikeCamMgrOff, cam_mgr) || cam_mgr < 0x10000u) return false;
+    uint16_t view_idx = 0xFFFFu;
+    if (!SafeRead(bike + kBikeViewIdxOff, view_idx)) return false;
+    return view_idx == 0;
+}
+
 void UpdateRiderArmsVisibility(std::uintptr_t rider) {
     constexpr std::uintptr_t kRiderArmsOnlyOff = 0x1000u;
     constexpr std::uintptr_t kRiderArmsExtraOff = 0x0FF8u;
@@ -1683,27 +1700,15 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
     constexpr std::uintptr_t kNodeFlags0Off = 0x74u;
     constexpr std::uintptr_t kNodeFlags1Off = 0x76u;
     constexpr uint16_t kHideMask = 0x0010u | 0x0200u;
+    constexpr uint16_t kVisibleBit = 0x0010u;
 
-    if (g_rider_arms_hide.disabled || rider < 0x10000u) return;
-
-    {
-        uint8_t nh_fast = 1;
-        if (SafeRead(rider + kRiderNotHelmetViewOff, nh_fast)) {
-            g_in_helmet_view.store(nh_fast == 0);
-        }
-    }
-
-    // Fast path for Static mode when we haven't hidden anything: completely untouched.
-    const bool free_mode = (g_cfg.arm_mode == 0);
-    if (!free_mode && !g_rider_arms_hide.arms_hidden && !g_rider_arms_hide.extra_hidden) {
-        return;
-    }
+    if (g_rider_arms_hide.disabled || !IsLocalPlayerRider(rider)) return;
 
     auto disable_feature = [](const char* reason) {
         g_rider_arms_hide.disabled = true;
         g_rider_arms_hide.arms_hidden = false;
         g_rider_arms_hide.extra_hidden = false;
-        Log::Line("[arms] Rider arms_only hiding disabled (%s)", reason);
+        Log::Line("[arms] Rider arms_only visibility control disabled (%s)", reason);
     };
 
     uint8_t not_in_helmet = 1;
@@ -1712,6 +1717,7 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
         return;
     }
     const bool in_helmet_view = (not_in_helmet == 0);
+    g_in_helmet_view.store(in_helmet_view);
 
     std::uintptr_t arms_node = 0;
     if (!SafeRead(rider + kRiderArmsOnlyOff, arms_node)) {
@@ -1721,7 +1727,27 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
     uint16_t rider_saved_flags = 0;
     SafeRead(rider + kRiderSavedFlagsOff, rider_saved_flags);
 
-    const bool want_hide = free_mode && g_vr_camera_enabled.load() && in_helmet_view;
+    // ArmMode=ingame (1, default): keep the game's real motorcyclist arms_only mesh visible in first-person.
+    // ArmMode=generated (0, fallback): hide arms_only in first-person so VrHandsRenderer replaces it.
+    const bool generated_mode = (g_cfg.arm_mode == 0);
+    const bool want_hide = generated_mode && g_vr_camera_enabled.load() && in_helmet_view;
+
+    if (!want_hide && !g_rider_arms_hide.arms_hidden && !g_rider_arms_hide.extra_hidden) {
+        // Active guard in In-Game Rider mode: if first-person arms_only somehow lost its visible bit, restore it.
+        if (!generated_mode && in_helmet_view && arms_node >= 0x10000u) {
+            uint16_t f0 = 0;
+            if (SafeRead(arms_node + kNodeFlags0Off, f0) && (f0 & kVisibleBit) == 0) {
+                const uint16_t rf0 = (rider_saved_flags & kVisibleBit)
+                    ? rider_saved_flags
+                    : static_cast<uint16_t>(f0 | kVisibleBit);
+                if (SafeWrite(arms_node + kNodeFlags0Off, rf0)) {
+                    Log::Line("[arms] Ensured in-game rider arms_only visible node=%p (flags 0x%04X -> 0x%04X)",
+                              reinterpret_cast<void*>(arms_node), f0, rf0);
+                }
+            }
+        }
+        return;
+    }
 
     if (want_hide) {
         if (arms_node >= 0x10000u) {
@@ -1804,12 +1830,17 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
 int __fastcall HelmetPlacementDetour(void* rider) {
     g_last_helmet_tick.store(GetTickCount64());
     const std::uintptr_t rider_addr = reinterpret_cast<std::uintptr_t>(rider);
+    const bool is_local = IsLocalPlayerRider(rider_addr);
     std::uintptr_t helmet = 0;
-    SafeRead(rider_addr + g_offsets.rider_helmet_actor, helmet);
+    if (is_local) {
+        SafeRead(rider_addr + g_offsets.rider_helmet_actor, helmet);
+    }
     t_placing_helmet = helmet;
     const int res = g_orig_helmet_placement(rider);
     t_placing_helmet = 0;
-    UpdateRiderArmsVisibility(rider_addr);
+    if (is_local) {
+        UpdateRiderArmsVisibility(rider_addr);
+    }
     return res;
 }
 
@@ -2036,7 +2067,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     Log::Line("[arms] Arms calibrated: saved ArmLengthScale=%.2f ShoulderWidth=%.2f to TT3VR.ini",
                               g_cfg.arm_length_scale, g_cfg.shoulder_width);
                     Log::Line("[config] saved ArmMode=%s HandsVisible=%d ArmsVisible=%d GrabBars=%d RenderScale=%.2f AutoQuality=%d GameAA=%s",
-                              g_cfg.arm_mode == 1 ? "static" : "free", g_cfg.hands_visible ? 1 : 0,
+                              g_cfg.arm_mode == 1 ? "ingame" : "generated", g_cfg.hands_visible ? 1 : 0,
                               g_cfg.arms_visible ? 1 : 0, g_cfg.grab_bars ? 1 : 0,
                               g_cfg.render_scale, g_cfg.auto_quality ? 1 : 0, GameAaName(g_cfg.game_anti_aliasing));
                 }
@@ -2077,7 +2108,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     SaveVrConfig(g_exe_dir + L"\\TT3VR.ini", g_cfg);
                     Log::Line("[config] Saved settings from VR Menu to TT3VR.ini");
                     Log::Line("[config] saved ArmMode=%s HandsVisible=%d ArmsVisible=%d GrabBars=%d RenderScale=%.2f AutoQuality=%d GameAA=%s",
-                              g_cfg.arm_mode == 1 ? "static" : "free", g_cfg.hands_visible ? 1 : 0,
+                              g_cfg.arm_mode == 1 ? "ingame" : "generated", g_cfg.hands_visible ? 1 : 0,
                               g_cfg.arms_visible ? 1 : 0, g_cfg.grab_bars ? 1 : 0,
                               g_cfg.render_scale, g_cfg.auto_quality ? 1 : 0, GameAaName(g_cfg.game_anti_aliasing));
                 }
@@ -2145,7 +2176,8 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             HandsRenderParams hands_params{};
             VrInput::GrabState grab_state{};
             g_input.GetGrabState(grab_state);
-            // ArmMode=static (1, default): keep game's own rider hands on bars; ArmMode=free (0): render 1:1 Touch VR hands + IK arms (first-person only)
+            // ArmMode=ingame (1, default): show game's own motorcyclist arms on bars, never draw generated arms.
+            // ArmMode=generated (0, fallback): render 1:1 Touch VR hands + IK arms (first-person only).
             if (!use_cinema && !g_is_third_person_cam.load() && g_cfg.arm_mode == 0) {
                 hands_params.visible = true;
                 // ArmMode=snap keeps the legacy snap-to-bars behaviour; free lets hands follow the controllers
@@ -2496,7 +2528,7 @@ DWORD WINAPI InitThread(LPVOID) {
               g_cfg.haptics_engine_strength, g_cfg.haptics_kerb_strength,
               g_cfg.haptics_slip_strength, g_cfg.haptics_landing_strength);
     Log::Line("[config] Arms=%d ArmMode=%s GrabBars=%d GripMode=%s Radius=%.2f SteerSens=%.2f SteerRange=%.1f Twist=%d RearBrake=%s ReadyHaptic=%d/%.2f Shoulders=(w%.2f,d%.2f,b%.2f) ArmLen=%.2f GameAA=%s",
-              g_cfg.arms_visible ? 1 : 0, g_cfg.arm_mode == 1 ? "static" : "free", g_cfg.grab_bars ? 1 : 0,
+              g_cfg.arms_visible ? 1 : 0, g_cfg.arm_mode == 1 ? "ingame" : "generated", g_cfg.grab_bars ? 1 : 0,
               g_cfg.grab_grip_mode == 0 ? "hold" : "toggle", g_cfg.grab_radius, g_cfg.grab_steer_sensitivity,
               g_cfg.grab_steer_range_deg, g_cfg.grab_twist_throttle ? 1 : 0, g_cfg.grab_rear_brake.c_str(),
               g_cfg.grab_ready_haptic ? 1 : 0, g_cfg.grab_ready_strength, g_cfg.shoulder_width, g_cfg.shoulder_drop,

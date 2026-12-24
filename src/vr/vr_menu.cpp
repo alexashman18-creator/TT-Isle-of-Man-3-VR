@@ -167,8 +167,8 @@ constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (1.00) | 90Hz Balanced (0.90) | 90Hz Perf (0.85)", false},
     {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Locks camera 1:1 to bike frame (Off = original camera)", false},
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
-    {ITEM_MAIN_ARMS,        "ARMS",                 "Static: game hands on bars | Free: 1:1 Touch arms + optional grab bars", false},
-    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Stretch both arms straight out and hold both triggers", false},
+    {ITEM_MAIN_ARMS,        "ARMS",                 "In-Game Rider: real motorcyclist arms on bars | VR Generated: fallback Touch arms", false},
+    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Calibrate arm reach (VR Generated fallback only)", false},
     {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall cockpit and world scale (first-person)", false},
     {ITEM_MAIN_ADVANCED,    "ADVANCED SETTINGS >",  "Display, AA, view/seat, comfort, controls, haptics", false},
     {ITEM_MAIN_RESUME,      "SAVE & RESUME",        "Save settings to TT3VR.ini and close menu", false},
@@ -196,7 +196,7 @@ constexpr MenuEntry kAdvEntries[] = {
     {ITEM_HORIZON_LOCK,         "HORIZON LOCK",             "Counter bike lean roll toward the horizon (0%=natural lean)", false},
     {ITEM_VIGNETTE,             "SPEED VIGNETTE",           "Darkens peripheral edges at speed for motion comfort", false},
     {ITEM_ADV_HDR_CTRL,         "-- CONTROLS & ARMS --",    "", true},
-    {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",          "Steer by gripping the virtual bars (Free movement only)", false},
+    {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",          "Steer by gripping virtual bars (VR Generated fallback only)", false},
     {ITEM_GRAB_GRIP_MODE,       "GRAB GRIP MODE",           "Hold grip or toggle grip on/off to stay on bars", false},
     {ITEM_GRAB_RADIUS,          "GRAB RADIUS (M)",          "Distance to handlebar grips to grab", false},
     {ITEM_GRAB_STEER_SENS,      "GRAB STEER SENS",          "Handlebar steering sensitivity", false},
@@ -220,41 +220,41 @@ constexpr MenuEntry kAdvEntries[] = {
 
 constexpr int kMainCount = static_cast<int>(sizeof(kMainEntries) / sizeof(kMainEntries[0]));
 
-// Main page entries actually shown: CALIBRATE ARMS only while Arms = Free movement.
-int BuildMainView(const VrConfig& cfg, MenuEntry out[kMainCount]) {
-    int n = 0;
+// Main page entries: keep CALIBRATE ARMS visible (greyed out as N/A when Arms = In-Game Rider).
+int BuildMainView(const VrConfig& /*cfg*/, MenuEntry out[kMainCount]) {
     for (int i = 0; i < kMainCount; ++i) {
-        if (kMainEntries[i].id == ITEM_MAIN_CALIB_ARMS && cfg.arm_mode != 0) continue;
-        out[n++] = kMainEntries[i];
+        out[i] = kMainEntries[i];
     }
-    return n;
+    return kMainCount;
 }
 constexpr int kAdvCount  = static_cast<int>(sizeof(kAdvEntries) / sizeof(kAdvEntries[0]));
 constexpr int kAdvVisibleRows = 15;
 
 // Dependent items are greyed out (with an explanation in the hint bar) rather than silently fighting master settings.
 const char* DisabledReason(int id, const VrConfig& cfg) {
-    const bool free_arms = (cfg.arm_mode == 0);
-    const bool grab_active = free_arms && cfg.grab_bars;
+    const bool generated_arms = (cfg.arm_mode == 0);
+    const bool grab_active = generated_arms && cfg.grab_bars;
     switch (id) {
+        case ITEM_MAIN_CALIB_ARMS:
+            return generated_arms ? nullptr : "N/A with In-Game Rider arms (only for VR Generated fallback)";
         case ITEM_GRAB_BARS:
-            return free_arms ? nullptr : "Set by Arms: Static (switch Arms to Free movement)";
+            return generated_arms ? nullptr : "N/A with In-Game Rider arms (switch Arms to VR Generated)";
         case ITEM_GRAB_GRIP_MODE:
         case ITEM_GRAB_RADIUS:
         case ITEM_GRAB_STEER_SENS:
         case ITEM_GRAB_STEER_RANGE:
         case ITEM_GRAB_TWIST:
         case ITEM_GRAB_REAR_BRAKE:
-            if (!free_arms) return "Set by Arms: Static (switch Arms to Free movement)";
+            if (!generated_arms) return "N/A with In-Game Rider arms (switch Arms to VR Generated)";
             if (!cfg.grab_bars) return "Set by Grab Handlebars: OFF";
             return nullptr;
         case ITEM_TWIST_BRAKE:
-            if (!free_arms) return "Set by Arms: Static (switch Arms to Free movement)";
+            if (!generated_arms) return "N/A with In-Game Rider arms (switch Arms to VR Generated)";
             if (!cfg.grab_bars) return "Set by Grab Handlebars: OFF";
             if (cfg.grab_twist_throttle) return "Unavailable while Grab Twist Throttle is ON";
             return nullptr;
         case ITEM_TWIST_BRAKE_STRENGTH:
-            if (!grab_active) return "Requires Arms: Free movement + Grab Handlebars ON";
+            if (!grab_active) return "N/A: requires Arms = VR Generated + Grab Handlebars ON";
             if (cfg.grab_twist_throttle || !cfg.twist_brake) return "Requires Twist Brake ON (and Twist Throttle OFF)";
             return nullptr;
         case ITEM_HANDLEBAR:
@@ -576,16 +576,18 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 }
                 break;
             case ITEM_MAIN_ARMS:
-                cfg.arm_mode = (cfg.arm_mode == 0) ? 1 : 0;  // 1=Static (default), 0=Free movement
+                cfg.arm_mode = (cfg.arm_mode == 0) ? 1 : 0;  // 1=In-Game Rider (default), 0=VR Generated (fallback)
                 if (cfg.arm_mode == 0) {
                     cfg.arms_visible = true;
                     cfg.hands_visible = true;
                     cfg.grab_bars = true;
                 } else {
+                    cfg.arms_visible = false;
+                    cfg.hands_visible = false;
                     cfg.grab_bars = false;
                 }
                 Log::Line("[menu] Arms -> %s (hands=%d arms=%d grab=%d)",
-                          cfg.arm_mode == 0 ? "free" : "static",
+                          cfg.arm_mode == 0 ? "generated" : "ingame",
                           cfg.hands_visible ? 1 : 0, cfg.arms_visible ? 1 : 0, cfg.grab_bars ? 1 : 0);
                 changed = true;
                 break;
@@ -1119,12 +1121,17 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 break;
             }
             case ITEM_MAIN_CALIB_ARMS:
-                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.arm_length_calibrated ? "[ PRESS A ] DONE" : "[ PRESS A ]");
-                val_col = RGBA(105, 240, 174);
+                if (cfg.arm_mode != 0) {
+                    std::snprintf(valbuf, sizeof(valbuf), "N/A");
+                    val_col = RGBA(110, 122, 140);
+                } else {
+                    std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.arm_length_calibrated ? "[ PRESS A ] DONE" : "[ PRESS A ]");
+                    val_col = RGBA(105, 240, 174);
+                }
                 break;
             case ITEM_MAIN_ARMS:
-                std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.arm_mode == 0 ? "FREE MOVEMENT" : "STATIC");
-                val_col = cfg.arm_mode == 0 ? RGBA(105, 240, 174) : RGBA(130, 210, 255);
+                std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.arm_mode == 0 ? "VR GENERATED" : "IN-GAME RIDER");
+                val_col = cfg.arm_mode == 1 ? RGBA(105, 240, 174) : RGBA(255, 213, 79);
                 break;
             case ITEM_MAIN_WORLD_SCALE:
             case ITEM_WORLD_SCALE:

@@ -102,12 +102,12 @@ constexpr const char* kDefaultVrIni =
     "HudHeight=-0.22\r\n"
     "\r\n"
     "[Hands]\r\n"
-    "HandsVisible=1\r\n"
+    "HandsVisible=0\r\n"
     "HandsSnapToBars=0\r\n"
     "\r\n"
     "[Arms]\r\n"
-    "ArmsVisible=1\r\n"
-    "ArmMode=static\r\n"
+    "ArmsVisible=0\r\n"
+    "ArmMode=ingame\r\n"
     "GrabBars=0\r\n"
     "GrabRadius=0.15\r\n"
     "ShoulderWidth=0.38\r\n"
@@ -342,19 +342,19 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"HUD", L"HudHeight", L"-0.22", p);
 
     // [Hands]
-    c.hands_visible = ReadIntHexOrDec(L"Hands", L"HandsVisible", 1, p) != 0;
-    AppendIfMissing(L"Hands", L"HandsVisible", L"1", p);
+    c.hands_visible = ReadIntHexOrDec(L"Hands", L"HandsVisible", 0, p) != 0;
+    AppendIfMissing(L"Hands", L"HandsVisible", L"0", p);
     c.hands_snap_to_bars = ReadIntHexOrDec(L"Hands", L"HandsSnapToBars", 0, p) != 0;
-    AppendIfMissing(L"Hands", L"HandsSnapToBars", L"1", p);
+    AppendIfMissing(L"Hands", L"HandsSnapToBars", L"0", p);
 
     // [Arms]
-    c.arms_visible = ReadIntHexOrDec(L"Arms", L"ArmsVisible", 1, p) != 0;
-    AppendIfMissing(L"Arms", L"ArmsVisible", L"1", p);
+    c.arms_visible = ReadIntHexOrDec(L"Arms", L"ArmsVisible", 0, p) != 0;
+    AppendIfMissing(L"Arms", L"ArmsVisible", L"0", p);
     {
-        std::string am = ReadStr(L"Arms", L"ArmMode", "static", p);
+        std::string am = ReadStr(L"Arms", L"ArmMode", "ingame", p);
         for (auto& ch : am) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        c.arm_mode = (am == "free" || am == "0") ? 0 : 1;
-        AppendIfMissing(L"Arms", L"ArmMode", L"static", p);
+        c.arm_mode = (am == "generated" || am == "fallback" || am == "free" || am == "0") ? 0 : 1;
+        AppendIfMissing(L"Arms", L"ArmMode", L"ingame", p);
     }
     c.hide_rider_arms_extra = ReadIntHexOrDec(L"Arms", L"HideRiderArmsExtra", 0, p) != 0;
     AppendIfMissing(L"Arms", L"HideRiderArmsExtra", L"0", p);
@@ -476,7 +476,7 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteInt(L"Hands", L"HandsSnapToBars", c.hands_snap_to_bars ? 1 : 0, p);
 
     WriteInt(L"Arms", L"ArmsVisible", c.arms_visible ? 1 : 0, p);
-    WritePrivateProfileStringW(L"Arms", L"ArmMode", c.arm_mode == 1 ? L"static" : L"free", p);
+    WritePrivateProfileStringW(L"Arms", L"ArmMode", c.arm_mode == 1 ? L"ingame" : L"generated", p);
     WriteInt(L"Arms", L"GrabBars", c.grab_bars ? 1 : 0, p);
     WriteFloat(L"Arms", L"GrabRadius", c.grab_radius, p);
     WriteFloat(L"Arms", L"ShoulderWidth", c.shoulder_width, p);
