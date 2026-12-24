@@ -27,6 +27,14 @@ All notable changes to TT3 VR are listed here.
 - **Analog Finger Curl (`IKLeftIndex..IKRightPinky`)**: hands open by default off the bars; analog Grip curls Middle/Ring/Pinky (and lightly Index) and analog Trigger curls Index, while gripping the bars restores the game's exact lever pose and finger IK weights untouched (~95 ms snap blend, forgiving grab radius).
 - **Auto Arm Calibration Prompt & Removal of Simple VR Boxes**: switching to `IN-GAME TRACKED` (or first launch in that mode without a saved calibration) automatically opens the arm-length calibration prompt; Simple VR Boxes mode and `VrHandsRenderer` drawing path are removed entirely.
 
+## [0.4.5] - 2026-12-24
+
+### Fixed
+- **Right-hand jitter in In-game Tracked mode with Twist Throttle**: while the right-hand twist was inside the 4 degree deadzone, the smoothed visible roll faded out slowly and the hand could jump between the twisted pose and the game's normal pose. Inside the deadzone the right hand now stays exactly on the game's pose, the same as the left hand. If you still see right-hand jitter, please report it with your TT3VR.log.
+
+### Changed
+- **Defaults match the tested settings**: default controller haptics intensity is now 0.60 (was 0.50) and default HUD size is now 0.80 (was 0.75). The launcher's Balanced preset now uses Sharpen 0.25, matching the default. Arms stay on the bars by default (ArmMode=ingame), and Twist Throttle stays off by default.
+
 ## [0.4.4] - 2026-12-24
 
 > **Note:** In-game Tracked Arms is still being refined. Please comment with bugs (attach your TT3VR.log, next to TT3.exe) and have fun!

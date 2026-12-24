@@ -17,7 +17,7 @@
 #include <cwchar>
 #include <algorithm>
 
-#define TT3VR_VERSION L"0.4.4"
+#define TT3VR_VERSION L"0.4.5"
 static const wchar_t* kAppId = L"1924170";
 
 enum {
@@ -353,7 +353,7 @@ static void DoInstall() {
     }
     if (Exists(IniPath())) Log(L"Kept existing TT3VR.ini (your settings are preserved).");
     else { EnsureIni(); Log(L"Wrote default TT3VR.ini"); }
-    WriteAllText(marker, std::string("TT3VR ") + "0.4.4" + "\r\nversion.dll.tt3vr-bak = backup of a pre-existing version.dll (restored on uninstall)\r\n");
+    WriteAllText(marker, std::string("TT3VR ") + "0.4.5" + "\r\nversion.dll.tt3vr-bak = backup of a pre-existing version.dll (restored on uninstall)\r\n");
     (void)ours;
     Log(std::wstring(update ? L"Updated" : L"Installed") + L" TT3VR " TT3VR_VERSION L" in " + g_gameDir);
     RefreshStatus();
@@ -582,7 +582,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case IDC_LAUNCH: DoLaunch(); break;
         case IDC_OPENFOLDER: if (!g_gameDir.empty()) ShellExecuteW(h, L"open", g_gameDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
         case IDC_PRESET_PERF:  ApplyPreset({ L"Performance", L"0.85", L"0", L"0.40", L"dual", L"off" }); break;
-        case IDC_PRESET_BAL:   ApplyPreset({ L"Balanced", L"1.00", L"0", L"0.45", L"dual", L"off" }); break;
+        case IDC_PRESET_BAL:   ApplyPreset({ L"Balanced", L"1.00", L"0", L"0.25", L"dual", L"off" }); break;
         case IDC_PRESET_ULTRA: ApplyPreset({ L"Ultra Sharp", L"1.25", L"0", L"0.55", L"dual", L"off" }); break;
         case IDC_LOAD: LoadSettingsToUi(); Log(L"Settings reloaded from TT3VR.ini"); break;
         case IDC_SAVE: SaveSettingsFromUi(); break;
@@ -649,7 +649,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmd, int show) {
             if (okAll) okAll = CopyFileW(Join(g_payloadDir, L"TT3VR.asi").c_str(), Join(g_gameDir, L"TT3VR.asi").c_str(), FALSE);
             if (okAll) okAll = CopyFileW(Join(g_payloadDir, L"openxr_loader.dll").c_str(), Join(g_gameDir, L"openxr_loader.dll").c_str(), FALSE);
             if (okAll && !Exists(IniPath())) EnsureIni();
-            if (okAll) WriteAllText(MarkerPath(), "TT3VR 0.4.4\r\n");
+            if (okAll) WriteAllText(MarkerPath(), "TT3VR 0.4.5\r\n");
             rc = okAll ? 0 : 3;
         } else if (action == L"uninstall") {
             DeleteFileW(Join(g_gameDir, L"TT3VR.asi").c_str());
@@ -663,7 +663,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmd, int show) {
         if (rc == 0 && cl.find(L"--preset=") != std::wstring::npos) {
             EnsureIni();
             if (cl.find(L"--preset=performance") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"0.85"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.40"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
-            else if (cl.find(L"--preset=balanced") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.00"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.45"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
+            else if (cl.find(L"--preset=balanced") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.00"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.25"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
             else if (cl.find(L"--preset=ultra") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.25"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.55"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
             IniSet(L"VR", L"ForceVrResolution", L"1");
         }

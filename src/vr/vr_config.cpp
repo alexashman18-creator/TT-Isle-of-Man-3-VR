@@ -64,7 +64,7 @@ constexpr const char* kDefaultVrIni =
     "StickDeadzone=0.08\r\n"
     "TriggerDeadzone=0.05\r\n"
     "GripThreshold=0.55\r\n"
-    "HapticsIntensity=0.50\r\n"
+    "HapticsIntensity=0.60\r\n"
     "MapA=A\r\n"
     "MapB=B\r\n"
     "MapX=X\r\n"
@@ -101,7 +101,7 @@ constexpr const char* kDefaultVrIni =
     "[HUD]\r\n"
     "HudMode=dash\r\n"
     "HudDistance=0.85\r\n"
-    "HudSize=0.75\r\n"
+    "HudSize=0.80\r\n"
     "HudHeight=-0.22\r\n"
     "\r\n"
     "[Hands]\r\n"
@@ -279,7 +279,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.stick_deadzone = std::clamp(ReadFloat(L"Controller", L"StickDeadzone", 0.08f, p), 0.0f, 0.5f);
     c.trigger_deadzone = std::clamp(ReadFloat(L"Controller", L"TriggerDeadzone", 0.05f, p), 0.0f, 0.5f);
     c.grip_threshold = std::clamp(ReadFloat(L"Controller", L"GripThreshold", 0.55f, p), 0.1f, 0.95f);
-    c.haptics_intensity = std::clamp(ReadFloat(L"Controller", L"HapticsIntensity", 0.50f, p), 0.0f, 1.0f);
+    c.haptics_intensity = std::clamp(ReadFloat(L"Controller", L"HapticsIntensity", 0.60f, p), 0.0f, 1.0f);
 
     c.map_a = ReadStr(L"Controller", L"MapA", "A", p);
     c.map_b = ReadStr(L"Controller", L"MapB", "B", p);
@@ -351,8 +351,8 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     }
     c.hud_distance = std::clamp(ReadFloat(L"HUD", L"HudDistance", 0.85f, p), 0.35f, 3.00f);
     AppendIfMissing(L"HUD", L"HudDistance", L"0.85", p);
-    c.hud_size = std::clamp(ReadFloat(L"HUD", L"HudSize", 0.75f, p), 0.30f, 2.50f);
-    AppendIfMissing(L"HUD", L"HudSize", L"0.75", p);
+    c.hud_size = std::clamp(ReadFloat(L"HUD", L"HudSize", 0.80f, p), 0.30f, 2.50f);
+    AppendIfMissing(L"HUD", L"HudSize", L"0.80", p);
     c.hud_height = std::clamp(ReadFloat(L"HUD", L"HudHeight", -0.22f, p), -0.80f, 0.80f);
     AppendIfMissing(L"HUD", L"HudHeight", L"-0.22", p);
 

@@ -55,7 +55,7 @@ struct VrConfig {
     float stick_deadzone = 0.08f;
     float trigger_deadzone = 0.05f;
     float grip_threshold = 0.55f;
-    float haptics_intensity = 0.50f;         // 0.0 = off, 1.0 = full OpenXR rumble
+    float haptics_intensity = 0.60f;         // 0.0 = off, 1.0 = full OpenXR rumble
 
     // Configurable button mappings (XInput button names: A, B, X, Y, LB, RB, START, BACK, L3, R3, DPAD_UP/DOWN/LEFT/RIGHT, NONE)
     std::string map_a = "A";
@@ -98,7 +98,7 @@ struct VrConfig {
     // [HUD] Separated HUD OpenXR quad layer
     int hud_mode = 0;                    // 0=dash, 1=floating, 2=game (original in-eye HUD)
     float hud_distance = 0.85f;          // Metres ahead (dash ~0.85, floating ~1.50)
-    float hud_size = 0.75f;              // Width in metres
+    float hud_size = 0.80f;              // Width in metres
     float hud_height = -0.22f;           // Vertical offset in metres
 
     // [Hands] 3D gloved hands in VR

@@ -2,7 +2,7 @@
 
 **For TT Isle of Man: Ride on the Edge 3 (TT3) on Steam.** TT3 VR (`TT3VR.asi`) is an open-source, native DirectX 11 + OpenXR VR mod for **TT Isle of Man: Ride on the Edge 3** (Steam app 1924170). The game runs on KT Racing's own engine, so general-purpose injectors such as UEVR do not apply. The mod renders the game in stereo 3D with full 6DOF head tracking, adds Quest 3 Touch controller support with rumble, and switches between a flat "cinema" screen for menus and stereo VR for riding on its own.
 
-> **Beta (v0.4.4).** Expect rough edges. Please report problems with your `TT3VR.log` attached (it sits next to `TT3.exe`).
+> **Beta (v0.4.5).** Expect rough edges. Please report problems with your `TT3VR.log` attached (it sits next to `TT3.exe`).
 
 ## Features
 
@@ -139,6 +139,7 @@ Hotkeys can be changed in `TT3VR.ini` (`MenuToggleKeyVK`, `RecenterKeyVK`, `Trac
 - Anti-aliasing: the mod automatically keeps the game's built-in **FXAA** active (`GameAntiAliasing=FXAA`, mod post-FXAA `FXAA=0`) so foliage stays crisp without double blur
 - **Motion blur off**, **depth of field off**, **TAA off**. Temporal effects smear in stereo
 - Camera: helmet / first-person view for riding in VR
+- **Recommended graphics**: Sharpening **Off**, **SSR off**, **Mirrors Reflection off**, Shadow Quality **one step below max**, SSAO **Medium**, Crowd Animation **High**, with Texture Quality, Anisotropic Filtering, LOD Distance and Vegetation Density at **maximum**
 - If performance is short: turn off Mirrors Reflection and SSR first, then lower Shadow Quality and SSAO
 
 **Mod (`TT3VR.ini` or launcher presets):**
@@ -146,7 +147,7 @@ Hotkeys can be changed in `TT3VR.ini` (`MenuToggleKeyVK`, `RecenterKeyVK`, `Trac
 | Preset | RenderScale | Sharpen | FXAA | StereoMode | Foveated |
 | --- | --- | --- | --- | --- | --- |
 | Performance | 0.85 | 0.40 | 0 | dual | off |
-| Balanced (default) | 1.00 | 0.45 | 0 (game FXAA) | dual | off |
+| Balanced (default) | 1.00 | 0.25 | 0 (game FXAA) | dual | off |
 | Ultra Sharp | 1.25 | 0.55 | 0 | dual | off |
 
 Other useful keys:
@@ -156,7 +157,9 @@ Other useful keys:
 - `TargetRefreshHz`: default `72` (matches 72 Hz in Virtual Desktop for locked 72 FPS at `RenderScale=1.00`)
 - `[Steering] HandlebarMode`, `LeanToTurn`: off by default. Turn them on in the VR menu, hold a neutral riding pose and choose **Recenter & Calibrate**
 
-**Virtual Desktop settings** affect sharpness and smoothness a lot. Set Virtual Desktop to **72 Hz** (matching `TargetRefreshHz=72`) with VDXR as the OpenXR runtime, the highest quality your Wi-Fi can handle, AV1 (10-bit) or HEVC 10-bit if available, a high bitrate, and sharpening enabled.
+**Recommended: Virtual Desktop codec H.264+ (400–500 Mbps).**
+
+**Virtual Desktop settings** affect sharpness and smoothness a lot. Set Virtual Desktop to **72 Hz** (matching `TargetRefreshHz=72`) with VDXR as the OpenXR runtime, codec **H.264+** at **400–500 Mbps**, Virtual Desktop sharpening **0–25%**, and **SSW off**.
 
 ## Troubleshooting
 
@@ -200,7 +203,7 @@ cmake -S . -B build-mingw -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw64.cmake -DCMAKE
 cmake --build build-mingw
 
 # launcher + installer + portable zip (needs mingw-w64, cmake, ninja, nsis, zip, python3)
-scripts/build-release.sh 0.4.4
+scripts/build-release.sh 0.4.5
 ```
 The launcher is in `launcher/` (native Win32 C++). The NSIS script is in `installer/`. GitHub Actions builds everything on Ubuntu and attaches the files to a release when a `v*` tag is pushed.
 
