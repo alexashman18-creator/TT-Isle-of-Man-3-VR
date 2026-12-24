@@ -1,6 +1,6 @@
-# TT3 VR: native VR mod for TT Isle of Man: Ride on the Edge 3
+# TT Isle of Man 3 VR Mod: native VR for TT Isle of Man: Ride on the Edge 3
 
-TT3 VR (`TT3VR.asi`) is an open-source, native DirectX 11 + OpenXR VR mod for **TT Isle of Man: Ride on the Edge 3** (Steam app 1924170). The game runs on KT Racing's own engine, so general-purpose injectors such as UEVR do not apply. The mod renders the game in stereo 3D with full 6DOF head tracking, adds Quest 3 Touch controller support with rumble, and switches between a flat "cinema" screen for menus and stereo VR for riding on its own.
+**For TT Isle of Man: Ride on the Edge 3 (TT3) on Steam.** TT3 VR (`TT3VR.asi`) is an open-source, native DirectX 11 + OpenXR VR mod for **TT Isle of Man: Ride on the Edge 3** (Steam app 1924170). The game runs on KT Racing's own engine, so general-purpose injectors such as UEVR do not apply. The mod renders the game in stereo 3D with full 6DOF head tracking, adds Quest 3 Touch controller support with rumble, and switches between a flat "cinema" screen for menus and stereo VR for riding on its own.
 
 > **Beta (v0.4.0).** Expect rough edges. Please report problems with your `TT3VR.log` attached (it sits next to `TT3.exe`).
 
