@@ -1397,7 +1397,6 @@ void OpenXrD3D11::StopForShutdown(const char* why, bool /*on_render_thread*/) {
               why ? why : "exit");
     session_running_ = false;
     initialized_ = false;
-    frame_in_progress_ = false;
     device_ = nullptr;
     context_ = nullptr;
 }

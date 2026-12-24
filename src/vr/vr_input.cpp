@@ -46,7 +46,7 @@ struct MappedButtons {
     uint16_t left_grip = XINPUT_GAMEPAD_LEFT_SHOULDER;
     uint16_t right_grip = XINPUT_GAMEPAD_RIGHT_SHOULDER;
     uint16_t menu = XINPUT_GAMEPAD_START;
-    uint16_t l3 = XINPUT_GAMEPAD_BACK;
+    uint16_t l3 = XINPUT_GAMEPAD_RIGHT_SHOULDER;
     uint16_t r3 = XINPUT_GAMEPAD_RIGHT_THUMB;
 };
 
@@ -59,6 +59,8 @@ bool g_suppress_game = false;
 ULONGLONG g_menu_swallow_until = 0;
 bool g_wait_sticks_released = false;
 ULONGLONG g_l3_down_since = 0;
+ULONGLONG g_l3_pulse_until = 0;
+bool g_l3_long_fired = false;
 DWORD g_packet_num = 1;
 
 // Steering calibration
@@ -453,10 +455,21 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     if (!ctrl.left_stick_click && !ctrl.right_stick_click) {
         g_wait_sticks_released = false;
     }
-    if (ctrl.left_stick_click && !ctrl.right_stick_click) {
-        if (g_l3_down_since == 0) g_l3_down_since = now_in;
+    if (ctrl.left_stick_click && !ctrl.right_stick_click && !g_wait_sticks_released && now_in >= g_menu_swallow_until && !suppress_game_input) {
+        if (g_l3_down_since == 0) {
+            g_l3_down_since = now_in;
+            g_l3_long_fired = false;
+        }
     } else {
+        if (g_l3_down_since != 0 && !ctrl.left_stick_click && !ctrl.right_stick_click && !g_wait_sticks_released && !g_l3_long_fired) {
+            const ULONGLONG held_ms = now_in - g_l3_down_since;
+            if (held_ms >= 80 && held_ms < 580) {
+                // Short click L3 -> pulse Change Camera (g_btn_map.l3 = RB) for 90 ms
+                g_l3_pulse_until = now_in + 90;
+            }
+        }
         g_l3_down_since = 0;
+        g_l3_long_fired = false;
     }
     const bool swallow_active = suppress_game_input || (now_in < g_menu_swallow_until);
     g_suppress_game = swallow_active;
@@ -755,8 +768,14 @@ void VrInput::UpdateFrame(const XrControllerState& ctrl,
     if (ctrl.btn_menu) btns |= g_btn_map.menu;
     const bool stick_chord = ctrl.left_stick_click && ctrl.right_stick_click;
     const bool allow_sticks = !swallow_active && !g_wait_sticks_released && !stick_chord;
-    const bool l3_debounced = ctrl.left_stick_click && g_l3_down_since != 0 && (now_in - g_l3_down_since) >= 120;
-    if (allow_sticks && l3_debounced && !(grab_enabled && g_in_cfg.grab_rear_brake == "L3")) btns |= g_btn_map.l3;
+    if (allow_sticks && !(grab_enabled && g_in_cfg.grab_rear_brake == "L3")) {
+        if (now_in < g_l3_pulse_until) {
+            btns |= g_btn_map.l3;  // Short-click L3 -> Cycle Camera (RB)
+        } else if (ctrl.left_stick_click && g_l3_down_since != 0 && (now_in - g_l3_down_since) >= 600) {
+            g_l3_long_fired = true;
+            btns |= XINPUT_GAMEPAD_BACK;  // Long-press L3 -> In-Game Map (BACK)
+        }
+    }
     if (allow_sticks && ctrl.right_stick_click && !(grab_enabled && g_in_cfg.grab_rear_brake == "R3")) btns |= g_btn_map.r3;
     if (swallow_active) btns = 0;
     pad.wButtons = btns;

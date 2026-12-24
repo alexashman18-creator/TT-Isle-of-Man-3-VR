@@ -87,7 +87,7 @@ constexpr const char* kDefaultVrIni =
     "MapLeftGrip=LB\r\n"
     "MapRightGrip=RB\r\n"
     "MapMenu=START\r\n"
-    "MapLeftStickClick=BACK\r\n"
+    "MapLeftStickClick=RB\r\n"
     "MapRightStickClick=R3\r\n"
     "\r\n"
     "[Steering]\r\n"
@@ -237,7 +237,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.map_left_grip = ReadStr(L"Controller", L"MapLeftGrip", "LB", p);
     c.map_right_grip = ReadStr(L"Controller", L"MapRightGrip", "RB", p);
     c.map_menu = ReadStr(L"Controller", L"MapMenu", "START", p);
-    c.map_left_stick_click = ReadStr(L"Controller", L"MapLeftStickClick", "BACK", p);
+    c.map_left_stick_click = ReadStr(L"Controller", L"MapLeftStickClick", "RB", p);
     c.map_right_stick_click = ReadStr(L"Controller", L"MapRightStickClick", "R3", p);
 
     c.lean_to_turn_enabled = ReadIntHexOrDec(L"Steering", L"LeanToTurn", 0, p) != 0;
@@ -268,14 +268,16 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     }
     c.foveated_inner_radius = std::clamp(ReadFloat(L"Foveated", L"FoveatedInnerRadius", 0.0f, p), 0.0f, 0.75f);
     AppendIfMissing(L"Foveated", L"FoveatedInnerRadius", L"0.00", p);
-    c.auto_quality = ReadInt(L"Foveated", L"AutoQuality", 1, p) != 0;
+    c.auto_quality = ReadIntHexOrDec(L"Foveated", L"AutoQuality", 1, p) != 0;
     AppendIfMissing(L"Foveated", L"AutoQuality", L"1", p);
-    c.motion_foveation = ReadInt(L"Foveated", L"MotionFoveation", 1, p) != 0;
+    c.motion_foveation = ReadIntHexOrDec(L"Foveated", L"MotionFoveation", 1, p) != 0;
     AppendIfMissing(L"Foveated", L"MotionFoveation", L"1", p);
-    c.target_refresh_hz = std::clamp(ReadInt(L"VR", L"TargetRefreshHz", 0, p), 0, 144);
+    c.target_refresh_hz = std::clamp(ReadIntHexOrDec(L"VR", L"TargetRefreshHz", 0, p), 0, 144);
     AppendIfMissing(L"VR", L"TargetRefreshHz", L"0", p);
-    c.camera_smoothing = std::clamp(ReadInt(L"Comfort", L"CameraSmoothing", 2, p), 0, 3);
+    c.camera_smoothing = std::clamp(ReadIntHexOrDec(L"Comfort", L"CameraSmoothing", 2, p), 0, 3);
     AppendIfMissing(L"Comfort", L"CameraSmoothing", L"2", p);
+    c.bike_smoothing = ReadIntHexOrDec(L"Comfort", L"BikeSmoothing", 1, p) != 0;
+    AppendIfMissing(L"Comfort", L"BikeSmoothing", L"1", p);
 
     // [HUD]
     {
@@ -406,6 +408,7 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteInt(L"Foveated", L"MotionFoveation", c.motion_foveation ? 1 : 0, p);
     WriteInt(L"VR", L"TargetRefreshHz", c.target_refresh_hz, p);
     WriteInt(L"Comfort", L"CameraSmoothing", c.camera_smoothing, p);
+    WriteInt(L"Comfort", L"BikeSmoothing", c.bike_smoothing ? 1 : 0, p);
 
     static const wchar_t* kHudNames[3] = {L"dash", L"floating", L"game"};
     WritePrivateProfileStringW(L"HUD", L"HudMode", kHudNames[std::clamp(c.hud_mode, 0, 2)], p);

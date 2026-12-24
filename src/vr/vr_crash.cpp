@@ -18,6 +18,7 @@ namespace {
 std::wstring g_dump_dir;
 std::atomic<int> g_veh_reports{0};
 std::atomic<bool> g_dump_written{false};
+std::atomic<bool> g_exiting_cleanly{false};
 thread_local bool t_in_handler = false;
 LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter = nullptr;
 

@@ -35,7 +35,7 @@ struct VrConfig {
     int render_width = 0;
     int render_height = 0;
     bool fxaa_enabled = false;
-    float sharpen_strength = 0.60f;
+    float sharpen_strength = 0.40f;
 
     // Hotkeys
     int recenter_key_vk = 0x79;          // VK_F10
@@ -61,7 +61,7 @@ struct VrConfig {
     std::string map_left_grip = "LB";
     std::string map_right_grip = "RB";
     std::string map_menu = "START";
-    std::string map_left_stick_click = "BACK";
+    std::string map_left_stick_click = "RB";
     std::string map_right_stick_click = "R3";
 
     // [Steering] Optional immersive steering modes (default OFF)
@@ -85,7 +85,8 @@ struct VrConfig {
     bool auto_quality = true;            // Dynamically adjusts VRS (+ RenderScale if needed) to hold target Hz
     bool motion_foveation = true;        // Tightens outer VRS ring slightly at high bike speed
     int target_refresh_hz = 0;           // 0 = Auto (runtime Hz), or 72 / 80 / 90 / 120
-    int camera_smoothing = 2;            // 0=Off, 1=Low, 2=Med (default), 3=High (pitch/roll/bounce damper)
+    int camera_smoothing = 2;            // 0=Off, 1=Low, 2=Med (default), 3=High (pitch/roll jitter damper)
+    bool bike_smoothing = true;          // 1 = lock VR camera 1:1 to bike mesh + smooth jitter; 0 = 37d36b4 behaviour
 
     // [HUD] Separated HUD OpenXR quad layer
     int hud_mode = 0;                    // 0=dash, 1=floating, 2=game (original in-eye HUD)

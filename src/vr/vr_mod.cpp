@@ -652,7 +652,7 @@ bool DetectGameplayState(const char*& out_reason) {
         d.helmet_recent = (ht != 0 && now - ht < 500) ? 1 : 0;
         if (riding && d.helmet_recent && !d.cinema_level) g_helmet_seen_while_riding = true;
         d.helmet_required = g_helmet_seen_while_riding ? 1 : 0;
-        if (g_helmet_seen_while_riding && !d.helmet_recent) fail("no_recent_helmet_placement");
+        // Allow cycling to no-helmet/handlebar/chase cameras without dropping out of VR
     }
 
     g_det = d;
@@ -1167,78 +1167,138 @@ void __fastcall HudRendererRenderDetour(void* self, void* rt, void* list, void* 
     }
 }
 
-void ApplyComfortToCamera(float clean[12]) {
-    // 1. Camera Stabilisation: combines CameraSmoothing (0=Off, 1=Low, 2=Med, 3=High) and
-    // CameraShakeScale. Keeps yaw and real cornering lean responsive while damping high-frequency
-    // pitch/roll micro-jitter and vertical (Y) suspension bounce.
-    static constexpr float kSmoothStrength[4] = {0.0f, 0.35f, 0.62f, 0.84f};
-    const int sm_idx = std::clamp(g_cfg.camera_smoothing, 0, 3);
-    const float shake_scale = std::clamp(g_cfg.camera_shake_scale, 0.0f, 1.0f);
-    const float damp = std::max(kSmoothStrength[sm_idx], 1.0f - shake_scale);
-
-    if (damp > 0.01f) {
-        if (!g_has_smooth_cam) {
-            std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
-            g_has_smooth_cam = true;
-        } else {
-            const float dx = clean[3] - g_smooth_cam[3];
-            const float dy = clean[7] - g_smooth_cam[7];
-            const float dz = clean[11] - g_smooth_cam[11];
-            if (dx * dx + dy * dy + dz * dz > 36.0f) {
-                std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
-            } else {
-                // Keep horizontal X/Z position tight so we never lag behind the bike,
-                // smooth vertical Y suspension bounce more strongly.
-                const float a_xz = std::clamp(0.75f - 0.30f * damp, 0.35f, 0.90f);
-                const float a_y  = std::clamp(0.32f - 0.22f * damp, 0.07f, 0.45f);
-                // Keep forward horizontal yaw tight, smooth pitch (col2.y) and roll (col0.y, col1) jitter.
-                const float a_yaw = std::clamp(0.70f - 0.25f * damp, 0.35f, 0.90f);
-                const float a_pr  = std::clamp(0.28f - 0.20f * damp, 0.06f, 0.40f);
-
-                g_smooth_cam[3]  += (clean[3]  - g_smooth_cam[3])  * a_xz;
-                g_smooth_cam[7]  += (clean[7]  - g_smooth_cam[7])  * a_y;
-                g_smooth_cam[11] += (clean[11] - g_smooth_cam[11]) * a_xz;
-
-                // Horizontal forward components (col2.x, col2.z) track tightly; pitch (col2.y) smoothed
-                g_smooth_cam[2]  += (clean[2]  - g_smooth_cam[2])  * a_yaw;
-                g_smooth_cam[6]  += (clean[6]  - g_smooth_cam[6])  * a_pr;
-                g_smooth_cam[10] += (clean[10] - g_smooth_cam[10]) * a_yaw;
-
-                // Right/up axes (roll) smoothed against road judder while still tracking real lean
-                for (int r = 0; r < 3; ++r) {
-                    g_smooth_cam[r * 4 + 0] += (clean[r * 4 + 0] - g_smooth_cam[r * 4 + 0]) * a_pr;
-                    g_smooth_cam[r * 4 + 1] += (clean[r * 4 + 1] - g_smooth_cam[r * 4 + 1]) * a_pr;
-                }
-
-                // Blend smoothed -> raw using (1 - damp) on jitter-prone axes
-                const float raw_mix = std::clamp(1.0f - damp, 0.08f, 1.0f);
-                clean[3]  = g_smooth_cam[3]  + (clean[3]  - g_smooth_cam[3])  * std::max(raw_mix, 0.65f);
-                clean[7]  = g_smooth_cam[7]  + (clean[7]  - g_smooth_cam[7])  * raw_mix;
-                clean[11] = g_smooth_cam[11] + (clean[11] - g_smooth_cam[11]) * std::max(raw_mix, 0.65f);
-                clean[6]  = g_smooth_cam[6]  + (clean[6]  - g_smooth_cam[6])  * raw_mix;
-                clean[2]  = g_smooth_cam[2]  + (clean[2]  - g_smooth_cam[2])  * std::max(raw_mix, 0.65f);
-                clean[10] = g_smooth_cam[10] + (clean[10] - g_smooth_cam[10]) * std::max(raw_mix, 0.65f);
-                for (int r = 0; r < 3; ++r) {
-                    clean[r * 4 + 0] = g_smooth_cam[r * 4 + 0] + (clean[r * 4 + 0] - g_smooth_cam[r * 4 + 0]) * raw_mix;
-                    clean[r * 4 + 1] = g_smooth_cam[r * 4 + 1] + (clean[r * 4 + 1] - g_smooth_cam[r * 4 + 1]) * raw_mix;
-                }
-
-                // Re-orthonormalize basis columns (col0=right, col1=up, col2=back)
-                Vec3 c2{clean[2], clean[6], clean[10]};
-                const float l2 = std::sqrt(c2.x * c2.x + c2.y * c2.y + c2.z * c2.z);
-                if (l2 > 1e-5f) { c2.x /= l2; c2.y /= l2; c2.z /= l2; }
-                Vec3 c1{clean[1], clean[5], clean[9]};
-                Vec3 c0{c1.y * c2.z - c1.z * c2.y, c1.z * c2.x - c1.x * c2.z, c1.x * c2.y - c1.y * c2.x};
-                const float l0 = std::sqrt(c0.x * c0.x + c0.y * c0.y + c0.z * c0.z);
-                if (l0 > 1e-5f) { c0.x /= l0; c0.y /= l0; c0.z /= l0; }
-                c1 = {c2.y * c0.z - c2.z * c0.y, c2.z * c0.x - c2.x * c0.z, c2.x * c0.y - c2.y * c0.x};
-                clean[0] = c0.x; clean[4] = c0.y; clean[8]  = c0.z;
-                clean[1] = c1.x; clean[5] = c1.y; clean[9]  = c1.z;
-                clean[2] = c2.x; clean[6] = c2.y; clean[10] = c2.z;
-            }
+void LogBikeCamJitter(const float cam[12]) {
+    if (!g_has_bike_world || !g_vr_camera_enabled.load()) return;
+    // Compute camera offset in bike-local coordinates so bike travel cancels out and only
+    // bike-vs-camera relative jitter (in mm) is measured.
+    const float dx = cam[3]  - g_last_bike_world[3];
+    const float dy = cam[7]  - g_last_bike_world[7];
+    const float dz = cam[11] - g_last_bike_world[11];
+    const float lx = dx * g_last_bike_world[0] + dy * g_last_bike_world[4] + dz * g_last_bike_world[8];
+    const float ly = dx * g_last_bike_world[1] + dy * g_last_bike_world[5] + dz * g_last_bike_world[9];
+    const float lz = dx * g_last_bike_world[2] + dy * g_last_bike_world[6] + dz * g_last_bike_world[10];
+    static bool s_has_prev = false;
+    static float s_prev[3] = {0.0f, 0.0f, 0.0f};
+    static double s_acc_mm = 0.0, s_max_mm = 0.0;
+    static int s_n = 0;
+    static ULONGLONG s_last_log = 0;
+    if (s_has_prev) {
+        const float jx = lx - s_prev[0], jy = ly - s_prev[1], jz = lz - s_prev[2];
+        const double j_mm = std::sqrt(static_cast<double>(jx * jx + jy * jy + jz * jz)) * 1000.0;
+        if (j_mm < 500.0) {  // ignore camera view switch teleports
+            s_acc_mm += j_mm;
+            if (j_mm > s_max_mm) s_max_mm = j_mm;
+            ++s_n;
         }
+    }
+    s_prev[0] = lx; s_prev[1] = ly; s_prev[2] = lz;
+    s_has_prev = true;
+    const ULONGLONG now = GetTickCount64();
+    if (s_last_log == 0) s_last_log = now;
+    if (now - s_last_log >= 2000 && s_n > 0) {
+        Log::Line("[sync] bike-cam jitter: avg=%.2f mm max=%.2f mm (bike_smooth=%d cam_smooth=%d)",
+                  s_acc_mm / s_n, s_max_mm, g_cfg.bike_smoothing ? 1 : 0, g_cfg.camera_smoothing);
+        s_acc_mm = 0.0; s_max_mm = 0.0; s_n = 0;
+        s_last_log = now;
+    }
+}
+
+void ApplyComfortToCamera(float clean[12]) {
+    if (!g_cfg.bike_smoothing) {
+        // BikeSmoothing=OFF: exact 37d36b4 original behaviour
+        const float shake_scale = std::clamp(g_cfg.camera_shake_scale, 0.0f, 1.0f);
+        if (shake_scale < 0.999f) {
+            if (!g_has_smooth_cam) {
+                std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
+                g_has_smooth_cam = true;
+            } else {
+                const float dx = clean[3] - g_smooth_cam[3];
+                const float dy = clean[7] - g_smooth_cam[7];
+                const float dz = clean[11] - g_smooth_cam[11];
+                if (dx * dx + dy * dy + dz * dz > 36.0f) {
+                    std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
+                } else {
+                    const float alpha_pos = 0.25f + 0.65f * shake_scale;
+                    const float alpha_rot = 0.14f + 0.60f * shake_scale;
+                    for (int r = 0; r < 3; ++r) {
+                        for (int c = 0; c < 3; ++c) {
+                            g_smooth_cam[r * 4 + c] += (clean[r * 4 + c] - g_smooth_cam[r * 4 + c]) * alpha_rot;
+                        }
+                        g_smooth_cam[r * 4 + 3] += (clean[r * 4 + 3] - g_smooth_cam[r * 4 + 3]) * alpha_pos;
+                    }
+                    for (int i = 0; i < 12; ++i) {
+                        clean[i] = g_smooth_cam[i] + (clean[i] - g_smooth_cam[i]) * shake_scale;
+                    }
+                    Vec3 c2{clean[2], clean[6], clean[10]};
+                    const float l2 = std::sqrt(c2.x * c2.x + c2.y * c2.y + c2.z * c2.z);
+                    if (l2 > 1e-5f) { c2.x /= l2; c2.y /= l2; c2.z /= l2; }
+                    Vec3 c1{clean[1], clean[5], clean[9]};
+                    Vec3 c0{c1.y * c2.z - c1.z * c2.y, c1.z * c2.x - c1.x * c2.z, c1.x * c2.y - c1.y * c2.x};
+                    const float l0 = std::sqrt(c0.x * c0.x + c0.y * c0.y + c0.z * c0.z);
+                    if (l0 > 1e-5f) { c0.x /= l0; c0.y /= l0; c0.z /= l0; }
+                    c1 = {c2.y * c0.z - c2.z * c0.y, c2.z * c0.x - c2.x * c0.z, c2.x * c0.y - c2.y * c0.x};
+                    clean[0] = c0.x; clean[4] = c0.y; clean[8]  = c0.z;
+                    clean[1] = c1.x; clean[5] = c1.y; clean[9]  = c1.z;
+                    clean[2] = c2.x; clean[6] = c2.y; clean[10] = c2.z;
+                }
+            }
+        } else {
+            g_has_smooth_cam = false;
+        }
+        LogBikeCamJitter(clean);
     } else {
-        g_has_smooth_cam = false;
+        // BikeSmoothing=ON: lock VR camera translation 100% 1:1 to THIS frame's rendered bike/camera
+        // position (eliminating translational lag that makes the bike mesh judder relative to view!),
+        // and only damp high-frequency pitch/roll micro-shake according to CameraSmoothing.
+        static constexpr float kSmoothStrength[4] = {0.0f, 0.30f, 0.55f, 0.78f};
+        const float damp = kSmoothStrength[std::clamp(g_cfg.camera_smoothing, 0, 3)];
+        if (damp > 0.01f) {
+            if (!g_has_smooth_cam) {
+                std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
+                g_has_smooth_cam = true;
+            } else {
+                const float dx = clean[3] - g_smooth_cam[3];
+                const float dy = clean[7] - g_smooth_cam[7];
+                const float dz = clean[11] - g_smooth_cam[11];
+                if (dx * dx + dy * dy + dz * dz > 36.0f) {
+                    std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
+                } else {
+                    const float a_yaw = std::clamp(0.75f - 0.20f * damp, 0.45f, 0.90f);
+                    const float a_pr  = std::clamp(0.32f - 0.20f * damp, 0.08f, 0.40f);
+                    g_smooth_cam[2]  += (clean[2]  - g_smooth_cam[2])  * a_yaw;
+                    g_smooth_cam[6]  += (clean[6]  - g_smooth_cam[6])  * a_pr;
+                    g_smooth_cam[10] += (clean[10] - g_smooth_cam[10]) * a_yaw;
+                    for (int r = 0; r < 3; ++r) {
+                        g_smooth_cam[r * 4 + 0] += (clean[r * 4 + 0] - g_smooth_cam[r * 4 + 0]) * a_pr;
+                        g_smooth_cam[r * 4 + 1] += (clean[r * 4 + 1] - g_smooth_cam[r * 4 + 1]) * a_pr;
+                    }
+                    // Keep translation locked 1:1 to this frame's bike/camera transform
+                    g_smooth_cam[3] = clean[3]; g_smooth_cam[7] = clean[7]; g_smooth_cam[11] = clean[11];
+                    const float raw_mix = std::clamp(1.0f - damp, 0.15f, 1.0f);
+                    clean[6]  = g_smooth_cam[6]  + (clean[6]  - g_smooth_cam[6])  * raw_mix;
+                    clean[2]  = g_smooth_cam[2]  + (clean[2]  - g_smooth_cam[2])  * std::max(raw_mix, 0.70f);
+                    clean[10] = g_smooth_cam[10] + (clean[10] - g_smooth_cam[10]) * std::max(raw_mix, 0.70f);
+                    for (int r = 0; r < 3; ++r) {
+                        clean[r * 4 + 0] = g_smooth_cam[r * 4 + 0] + (clean[r * 4 + 0] - g_smooth_cam[r * 4 + 0]) * raw_mix;
+                        clean[r * 4 + 1] = g_smooth_cam[r * 4 + 1] + (clean[r * 4 + 1] - g_smooth_cam[r * 4 + 1]) * raw_mix;
+                    }
+                    Vec3 c2{clean[2], clean[6], clean[10]};
+                    const float l2 = std::sqrt(c2.x * c2.x + c2.y * c2.y + c2.z * c2.z);
+                    if (l2 > 1e-5f) { c2.x /= l2; c2.y /= l2; c2.z /= l2; }
+                    Vec3 c1{clean[1], clean[5], clean[9]};
+                    Vec3 c0{c1.y * c2.z - c1.z * c2.y, c1.z * c2.x - c1.x * c2.z, c1.x * c2.y - c1.y * c2.x};
+                    const float l0 = std::sqrt(c0.x * c0.x + c0.y * c0.y + c0.z * c0.z);
+                    if (l0 > 1e-5f) { c0.x /= l0; c0.y /= l0; c0.z /= l0; }
+                    c1 = {c2.y * c0.z - c2.z * c0.y, c2.z * c0.x - c2.x * c0.z, c2.x * c0.y - c2.y * c0.x};
+                    clean[0] = c0.x; clean[4] = c0.y; clean[8]  = c0.z;
+                    clean[1] = c1.x; clean[5] = c1.y; clean[9]  = c1.z;
+                    clean[2] = c2.x; clean[6] = c2.y; clean[10] = c2.z;
+                }
+            }
+        } else {
+            g_has_smooth_cam = false;
+        }
+        LogBikeCamJitter(clean);
     }
 
     // 2. HorizonLock (counter camera roll around forward axis relative to world +Y up)
