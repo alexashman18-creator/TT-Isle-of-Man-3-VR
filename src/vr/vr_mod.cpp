@@ -224,6 +224,53 @@ bool DualStereoSettled() {
     return g_frame_counter >= g_last_reset_end_frame.load() + kPostResetSettleFrames;
 }
 
+float g_auto_render_scale_override = 0.0f;  // Runtime-only AutoQuality scale; never saved to TT3VR.ini
+std::atomic<int> g_desired_game_aa{1};      // 0=Off, 1=FXAA, 2=TAA, 3=FXAA_TAA
+std::atomic<int> g_last_seen_game_aa{-1};
+std::atomic<bool> g_detect_ux_menu_open{false};
+ULONGLONG g_last_game_aa_check_tick = 0;
+
+const char* GameAaName(int mode) {
+    static const char* kNames[4] = {"Off", "FXAA", "TAA", "FXAA_TAA"};
+    return kNames[std::clamp(mode, 0, 3)];
+}
+
+void EnsureGameAntiAliasing(const char* reason, bool allow_user_change) {
+    if (!g_game_base || !g_offsets.aa_cvar_value_rva) return;
+    const std::uintptr_t addr = g_game_base + g_offsets.aa_cvar_value_rva;
+    std::int32_t cur = -1;
+    if (!SafeRead(addr, cur) || cur < 0 || cur > 3) return;
+
+    const int prev_seen = g_last_seen_game_aa.exchange(cur);
+    int desired = std::clamp(g_desired_game_aa.load(), 0, 3);
+
+    if (allow_user_change && prev_seen >= 0 && cur != prev_seen) {
+        // User changed AA inside the game's own options menu; respect their choice.
+        g_desired_game_aa.store(cur);
+        g_cfg.game_anti_aliasing = cur;
+        Log::Line("[render] game AA changed in game menu: %d -> %d (%s)", prev_seen, cur, GameAaName(cur));
+        return;
+    }
+
+    if (cur != desired) {
+        if (SafeWrite(addr, static_cast<std::int32_t>(desired))) {
+            g_last_seen_game_aa.store(desired);
+            Log::Line("[render] game AA re-asserted %d -> %d (%s, %s)", cur, desired, GameAaName(desired), reason);
+            cur = desired;
+        }
+    }
+    if (std::strcmp(reason, "post-reset") == 0) {
+        Log::Line("[render] game AA = %d (%s)", cur, GameAaName(cur));
+    }
+}
+
+float EffectiveRenderScale() {
+    if (g_cfg.auto_quality && g_auto_render_scale_override > 0.1f) {
+        return std::clamp(g_auto_render_scale_override, 0.50f, 1.50f);
+    }
+    return g_cfg.render_scale;
+}
+
 bool ComputeTargetVrRenderSize(int& out_w, int& out_h) {
     if (!g_cfg.force_vr_resolution) return false;
     int w = 0;
@@ -232,8 +279,9 @@ bool ComputeTargetVrRenderSize(int& out_w, int& out_h) {
         w = g_cfg.render_width;
         h = g_cfg.render_height;
     } else if (g_xr.IsInitialized() && g_xr.RecommendedWidth() > 0 && g_xr.RecommendedHeight() > 0) {
-        w = static_cast<int>(std::lround(static_cast<double>(g_xr.RecommendedWidth()) * g_cfg.render_scale));
-        h = static_cast<int>(std::lround(static_cast<double>(g_xr.RecommendedHeight()) * g_cfg.render_scale));
+        const float eff_scale = EffectiveRenderScale();
+        w = static_cast<int>(std::lround(static_cast<double>(g_xr.RecommendedWidth()) * eff_scale));
+        h = static_cast<int>(std::lround(static_cast<double>(g_xr.RecommendedHeight()) * eff_scale));
     } else {
         return false;
     }
@@ -256,6 +304,7 @@ int __fastcall Dx11DeviceResetWindowDetour(void* video_device, void* win32_windo
     Log::Line("[vr] PlayAll DeviceReset finished (frame=%llu); mod render passes held back for %llu frames",
               static_cast<unsigned long long>(g_frame_counter),
               static_cast<unsigned long long>(kPostResetSettleFrames));
+    EnsureGameAntiAliasing("post-reset", false);
     return res;
 }
 
@@ -613,6 +662,7 @@ bool DetectGameplayState(const char*& out_reason) {
             SafeRead(ux + g_offsets.ux_current_screen, d.ux_screen);
         }
     }
+    g_detect_ux_menu_open.store(d.ux_screen != 0 || d.cur_menu != 0);
 
     if (d.gui_mgr == 0) fail("no_gui_mgr");
     if (d.gui_paused > 0) fail("game_paused");
@@ -1521,31 +1571,37 @@ void UpdateAutoQualityAndSpeed() {
         : (g_xr.RuntimeRefreshHz() >= 60.0 ? g_xr.RuntimeRefreshHz() : 90.0);
     const double budget_ms = 1000.0 / target_hz;
 
-    // AutoQuality only nudges RenderScale (floor 0.85, ceiling 1.00) and applies at the next safe
-    // reset point (menu/cinema), never mid-ride and never touching VRS/foveated rendering.
+    // AutoQuality only nudges a runtime-only RenderScale override (floor 0.85, ceiling g_cfg.render_scale),
+    // applies at the next safe reset point (menu/cinema), never mutates g_cfg.render_scale (so it is never
+    // persisted to TT3VR.ini), and never touches VRS/foveated rendering.
+    const float cur_eff = EffectiveRenderScale();
+    const float ceil_scale = std::clamp(g_cfg.render_scale, 0.85f, 1.30f);
     if (gpu_ms > budget_ms * 0.90) {
         ++g_auto_over_budget_ticks;
         g_auto_under_budget_ticks = 0;
-        if (g_auto_over_budget_ticks >= 6 && g_cfg.render_scale > 0.855f && (now - g_auto_scale_last_step) > 20000) {
-            g_cfg.render_scale = std::max(0.85f, std::round((g_cfg.render_scale - 0.05f) * 20.0f) / 20.0f);
+        if (g_auto_over_budget_ticks >= 6 && cur_eff > 0.855f && (now - g_auto_scale_last_step) > 20000) {
+            g_auto_render_scale_override = std::max(0.85f, std::round((cur_eff - 0.05f) * 20.0f) / 20.0f);
             g_vr_resize_triggered.store(false);
             g_pending_render_scale_change.store(true);
             g_auto_scale_last_step = now;
             g_auto_over_budget_ticks = 0;
-            Log::Line("[auto-quality] Sustained over budget (gpu=%.2f ms > %.2f ms @ %.0f Hz) -> queued RenderScale=%.2f (applies at next menu/cinema)",
-                      gpu_ms, budget_ms * 0.90, target_hz, g_cfg.render_scale);
+            Log::Line("[auto-quality] Sustained over budget (gpu=%.2f ms > %.2f ms @ %.0f Hz) -> queued runtime RenderScale=%.2f (ini stays %.2f)",
+                      gpu_ms, budget_ms * 0.90, target_hz, g_auto_render_scale_override, g_cfg.render_scale);
         }
     } else if (gpu_ms < budget_ms * 0.74) {
         ++g_auto_under_budget_ticks;
         g_auto_over_budget_ticks = 0;
-        if (g_auto_under_budget_ticks >= 8 && g_cfg.render_scale < 0.995f && (now - g_auto_scale_last_step) > 20000) {
-            g_cfg.render_scale = std::min(1.00f, std::round((g_cfg.render_scale + 0.05f) * 20.0f) / 20.0f);
+        if (g_auto_under_budget_ticks >= 8 && cur_eff < ceil_scale - 0.005f && (now - g_auto_scale_last_step) > 20000) {
+            g_auto_render_scale_override = std::min(ceil_scale, std::round((cur_eff + 0.05f) * 20.0f) / 20.0f);
+            if (std::fabs(g_auto_render_scale_override - g_cfg.render_scale) < 0.005f) {
+                g_auto_render_scale_override = 0.0f;
+            }
             g_vr_resize_triggered.store(false);
             g_pending_render_scale_change.store(true);
             g_auto_scale_last_step = now;
             g_auto_under_budget_ticks = 0;
-            Log::Line("[auto-quality] Sustained headroom (gpu=%.2f ms < %.2f ms @ %.0f Hz) -> queued RenderScale=%.2f (applies at next menu/cinema)",
-                      gpu_ms, budget_ms * 0.74, target_hz, g_cfg.render_scale);
+            Log::Line("[auto-quality] Sustained headroom (gpu=%.2f ms < %.2f ms @ %.0f Hz) -> queued runtime RenderScale=%.2f (ini stays %.2f)",
+                      gpu_ms, budget_ms * 0.74, target_hz, EffectiveRenderScale(), g_cfg.render_scale);
         }
     } else {
         g_auto_over_budget_ticks = 0;
@@ -2051,6 +2107,13 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             }
             UpdateAutoSwitch();
             UpdateAutoQualityAndSpeed();
+            {
+                const ULONGLONG now_aa = GetTickCount64();
+                if (now_aa - g_last_game_aa_check_tick >= 1000) {
+                    g_last_game_aa_check_tick = now_aa;
+                    EnsureGameAntiAliasing("periodic", g_detect_ux_menu_open.load());
+                }
+            }
 
             // Controller state, VR Menu toggle (L3+R3), menu update, immersive steering & haptics
             const XrControllerState ctrl = g_xr.GetControllerState();
@@ -2084,6 +2147,10 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     SaveVrConfig(g_exe_dir + L"\\TT3VR.ini", g_cfg);
                     Log::Line("[arms] Arms calibrated: saved ArmLengthScale=%.2f ShoulderWidth=%.2f to TT3VR.ini",
                               g_cfg.arm_length_scale, g_cfg.shoulder_width);
+                    Log::Line("[config] saved ArmMode=%s HandsVisible=%d ArmsVisible=%d GrabBars=%d RenderScale=%.2f AutoQuality=%d GameAA=%s",
+                              g_cfg.arm_mode == 1 ? "static" : "free", g_cfg.hands_visible ? 1 : 0,
+                              g_cfg.arms_visible ? 1 : 0, g_cfg.grab_bars ? 1 : 0,
+                              g_cfg.render_scale, g_cfg.auto_quality ? 1 : 0, GameAaName(g_cfg.game_anti_aliasing));
                 }
                 if (ma.arm_calib_haptic) g_arm_calib_pulse_until = GetTickCount64() + 220;
                 if (ma.recenter_requested) {
@@ -2094,8 +2161,14 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     g_input.UpdateConfig(g_cfg);
                     static float applied_scale = -1.0f;
                     if (applied_scale < 0.0f) applied_scale = g_cfg.render_scale;
+                    if (!g_cfg.auto_quality && g_auto_render_scale_override > 0.1f) {
+                        g_auto_render_scale_override = 0.0f;
+                        g_vr_resize_triggered.store(false);
+                        g_pending_render_scale_change.store(true);
+                    }
                     if (std::fabs(applied_scale - g_cfg.render_scale) > 0.001f) {
                         applied_scale = g_cfg.render_scale;
+                        g_auto_render_scale_override = 0.0f;
                         g_vr_resize_triggered.store(false);  // Present re-checks size and calls SetDeviceResetNeeded
                         g_pending_render_scale_change.store(true);
                         Log::Line("[menu] RenderScale -> %.2f; render resolution will be re-applied at next safe reset", g_cfg.render_scale);
@@ -2107,6 +2180,10 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                 if (ma.save_requested) {
                     SaveVrConfig(g_exe_dir + L"\\TT3VR.ini", g_cfg);
                     Log::Line("[config] Saved settings from VR Menu to TT3VR.ini");
+                    Log::Line("[config] saved ArmMode=%s HandsVisible=%d ArmsVisible=%d GrabBars=%d RenderScale=%.2f AutoQuality=%d GameAA=%s",
+                              g_cfg.arm_mode == 1 ? "static" : "free", g_cfg.hands_visible ? 1 : 0,
+                              g_cfg.arms_visible ? 1 : 0, g_cfg.grab_bars ? 1 : 0,
+                              g_cfg.render_scale, g_cfg.auto_quality ? 1 : 0, GameAaName(g_cfg.game_anti_aliasing));
                 }
                 if (!g_menu.IsOpen()) {
                     g_input.NotifyMenuToggled();
@@ -2198,8 +2275,8 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             VrInput::GrabState grab_state{};
             g_input.GetGrabState(grab_state);
             // ArmMode=static (1, default): keep game's own rider hands on bars; ArmMode=free (0): render 1:1 Touch VR hands + IK arms
-            if (!use_cinema && g_cfg.arm_mode == 0 && (g_cfg.hands_visible || g_cfg.arms_visible)) {
-                hands_params.visible = g_cfg.hands_visible;
+            if (!use_cinema && g_cfg.arm_mode == 0) {
+                hands_params.visible = true;
                 // ArmMode=snap keeps the legacy snap-to-bars behaviour; free lets hands follow the controllers
                 hands_params.snap_to_bars = g_cfg.hands_snap_to_bars && g_cfg.arm_mode == 1;
                 hands_params.handlebar_mode = g_cfg.handlebar_mode_enabled;
@@ -2218,7 +2295,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     hands_params.bar_yaw_q = {ref_yaw.x, ref_yaw.y, ref_yaw.z, ref_yaw.w};
                     hands_params.has_bar_center = true;
                 }
-                hands_params.arms_visible = g_cfg.arms_visible;
+                hands_params.arms_visible = true;
                 hands_params.shoulder_width = g_cfg.shoulder_width;
                 hands_params.shoulder_drop = g_cfg.shoulder_drop;
                 hands_params.shoulder_back = g_cfg.shoulder_back;
@@ -2485,12 +2562,12 @@ DWORD WINAPI InitThread(LPVOID) {
               g_cfg.horizon_lock, g_cfg.vignette_strength, g_cfg.camera_shake_scale,
               g_cfg.haptics_engine_strength, g_cfg.haptics_kerb_strength,
               g_cfg.haptics_slip_strength, g_cfg.haptics_landing_strength);
-    Log::Line("[config] Arms=%d ArmMode=%s GrabBars=%d GripMode=%s Radius=%.2f SteerSens=%.2f SteerRange=%.1f Twist=%d RearBrake=%s ReadyHaptic=%d/%.2f Shoulders=(w%.2f,d%.2f,b%.2f) ArmLen=%.2f",
-              g_cfg.arms_visible ? 1 : 0, g_cfg.arm_mode == 1 ? "snap" : "free", g_cfg.grab_bars ? 1 : 0,
+    Log::Line("[config] Arms=%d ArmMode=%s GrabBars=%d GripMode=%s Radius=%.2f SteerSens=%.2f SteerRange=%.1f Twist=%d RearBrake=%s ReadyHaptic=%d/%.2f Shoulders=(w%.2f,d%.2f,b%.2f) ArmLen=%.2f GameAA=%s",
+              g_cfg.arms_visible ? 1 : 0, g_cfg.arm_mode == 1 ? "static" : "free", g_cfg.grab_bars ? 1 : 0,
               g_cfg.grab_grip_mode == 0 ? "hold" : "toggle", g_cfg.grab_radius, g_cfg.grab_steer_sensitivity,
               g_cfg.grab_steer_range_deg, g_cfg.grab_twist_throttle ? 1 : 0, g_cfg.grab_rear_brake.c_str(),
               g_cfg.grab_ready_haptic ? 1 : 0, g_cfg.grab_ready_strength, g_cfg.shoulder_width, g_cfg.shoulder_drop,
-              g_cfg.shoulder_back, g_cfg.arm_length_scale);
+              g_cfg.shoulder_back, g_cfg.arm_length_scale, GameAaName(g_cfg.game_anti_aliasing));
     Log::Line("[arms] TwistBrake=%d Deadzone=%.1f deg Range=%.1f deg Strength=%.2f Curve=%.2f (only while GrabTwistThrottle=%d and both hands hold the bar; front brake via left trigger, max with trigger)",
               g_cfg.twist_brake ? 1 : 0, g_cfg.twist_brake_deadzone_deg, g_cfg.twist_brake_range_deg,
               g_cfg.twist_brake_strength, g_cfg.twist_brake_curve, g_cfg.grab_twist_throttle ? 1 : 0);
@@ -2511,6 +2588,19 @@ DWORD WINAPI InitThread(LPVOID) {
     g_offsets = kSteamProfile_20241212.Offsets;
     const auto base = reinterpret_cast<std::uintptr_t>(game_mod);
     g_game_base = base;
+    {
+        std::int32_t init_aa = -1;
+        if (SafeRead(g_game_base + g_offsets.aa_cvar_value_rva, init_aa) && init_aa >= 1 && init_aa <= 3) {
+            g_desired_game_aa.store(init_aa);
+            g_last_seen_game_aa.store(init_aa);
+            Log::Line("[render] startup game AA cvar = %d (%s); keeping as desired", init_aa, GameAaName(init_aa));
+        } else {
+            const int desired = std::clamp(g_cfg.game_anti_aliasing, 0, 3);
+            g_desired_game_aa.store(desired);
+            g_last_seen_game_aa.store(init_aa);
+            Log::Line("[render] startup game AA cvar = %d; desired from ini = %d (%s)", init_aa, desired, GameAaName(desired));
+        }
+    }
     g_node_transforms_static = base + g_offsets.node_transforms_ptr_rva;
     g_game_engine_static = base + g_offsets.game_engine_ptr_rva;
     g_gui_manager_static = base + g_offsets.gui_manager_ptr_rva;

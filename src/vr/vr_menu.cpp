@@ -551,7 +551,14 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
             case ITEM_MAIN_CONTROLS:
             case ITEM_GRAB_BARS:
                 cfg.grab_bars = !cfg.grab_bars;
-                if (cfg.grab_bars) { cfg.arms_visible = true; cfg.hands_visible = true; }
+                if (cfg.grab_bars) {
+                    cfg.arm_mode = 0;
+                    cfg.arms_visible = true;
+                    cfg.hands_visible = true;
+                }
+                Log::Line("[menu] Arms -> %s (via Controls, hands=%d arms=%d grab=%d)",
+                          cfg.arm_mode == 0 ? "free" : "static",
+                          cfg.hands_visible ? 1 : 0, cfg.arms_visible ? 1 : 0, cfg.grab_bars ? 1 : 0);
                 changed = true;
                 break;
             case ITEM_MAIN_CALIB_ARMS:
@@ -573,6 +580,9 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 } else {
                     cfg.grab_bars = false;
                 }
+                Log::Line("[menu] Arms -> %s (hands=%d arms=%d grab=%d)",
+                          cfg.arm_mode == 0 ? "free" : "static",
+                          cfg.hands_visible ? 1 : 0, cfg.arms_visible ? 1 : 0, cfg.grab_bars ? 1 : 0);
                 changed = true;
                 break;
             case ITEM_ARMS_VISIBLE:

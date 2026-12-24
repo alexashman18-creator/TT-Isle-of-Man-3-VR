@@ -29,7 +29,7 @@ struct HandVertex {
 };
 
 struct alignas(16) HandCB {
-    float mvp[16];    // column-major or row-major (shader uses mul(v, mvp) with row-major transpose)
+    float mvp[16];    // column-major (C++ Mat4Transpose -> HLSL default column_major, mul(mvp, v))
     float model[16];  // upper 3x3 used for normal transform
     float light_dir[4];
 };
@@ -55,8 +55,8 @@ struct PSIn {
 
 PSIn VSMain(VSIn i) {
     PSIn o;
-    o.pos = mul(float4(i.pos, 1.0), mvp);
-    o.norm = normalize(mul(float4(i.norm, 0.0), model).xyz);
+    o.pos = mul(mvp, float4(i.pos, 1.0));
+    o.norm = normalize(mul(model, float4(i.norm, 0.0)).xyz);
     o.col = i.col;
     return o;
 }

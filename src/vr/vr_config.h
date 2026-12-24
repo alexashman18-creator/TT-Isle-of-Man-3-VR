@@ -36,6 +36,7 @@ struct VrConfig {
     int render_height = 0;
     bool fxaa_enabled = true;
     float sharpen_strength = 0.45f;
+    int game_anti_aliasing = 1;          // Game s_eAntiAliasingMode: 0=Off, 1=FXAA, 2=TAA, 3=FXAA_TAA
 
     // Hotkeys
     int recenter_key_vk = 0x79;          // VK_F10

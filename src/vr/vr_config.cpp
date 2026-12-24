@@ -47,6 +47,7 @@ constexpr const char* kDefaultVrIni =
     "RenderHeight=0\r\n"
     "FXAA=1\r\n"
     "Sharpen=0.45\r\n"
+"GameAntiAliasing=FXAA\r\n"
     "MenuToggleKeyVK=0x77\r\n"
     "RecenterKeyVK=0x79\r\n"
     "TrackingToggleKeyVK=0x7A\r\n"
@@ -244,6 +245,15 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.render_height = std::clamp(ReadIntHexOrDec(L"VR", L"RenderHeight", 0, p), 0, 4096);
     c.fxaa_enabled = ReadIntHexOrDec(L"VR", L"FXAA", 1, p) != 0;
     c.sharpen_strength = std::clamp(ReadFloat(L"VR", L"Sharpen", 0.45f, p), 0.0f, 1.0f);
+    {
+        std::string gaa = ReadStr(L"VR", L"GameAntiAliasing", "FXAA", p);
+        for (auto& ch : gaa) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (gaa == "off" || gaa == "0") c.game_anti_aliasing = 0;
+        else if (gaa == "taa" || gaa == "2") c.game_anti_aliasing = 2;
+        else if (gaa == "fxaa_taa" || gaa == "fxaa+taa" || gaa == "3") c.game_anti_aliasing = 3;
+        else c.game_anti_aliasing = 1;
+        AppendIfMissing(L"VR", L"GameAntiAliasing", L"FXAA", p);
+    }
 
     c.menu_toggle_key_vk = ReadIntHexOrDec(L"VR", L"MenuToggleKeyVK", 0x77, p);
     c.recenter_key_vk = ReadIntHexOrDec(L"VR", L"RecenterKeyVK", 0x79, p);
@@ -419,6 +429,10 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteFloat(L"VR", L"SeatOffsetRight", c.seat_offset_right, p);
     WriteInt(L"VR", L"FXAA", c.fxaa_enabled ? 1 : 0, p);
     WriteFloat(L"VR", L"Sharpen", c.sharpen_strength, p);
+    {
+        static const wchar_t* kGameAaNames[4] = {L"Off", L"FXAA", L"TAA", L"FXAA_TAA"};
+        WritePrivateProfileStringW(L"VR", L"GameAntiAliasing", kGameAaNames[std::clamp(c.game_anti_aliasing, 0, 3)], p);
+    }
     WriteFloat(L"VR", L"RenderScale", c.render_scale, p);
 
     WriteInt(L"Controller", L"Enabled", c.controller_enabled ? 1 : 0, p);
