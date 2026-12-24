@@ -3,8 +3,8 @@
 1 RT_MANIFEST "launcher.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,4,1,0
- PRODUCTVERSION 0,4,1,0
+ FILEVERSION 0,4,2,0
+ PRODUCTVERSION 0,4,2,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -14,11 +14,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "TT3 VR contributors"
       VALUE "FileDescription", "TT3 VR Launcher"
-      VALUE "FileVersion", "0.4.1"
+      VALUE "FileVersion", "0.4.2"
       VALUE "InternalName", "TT3VR-Launcher"
       VALUE "OriginalFilename", "TT3VR-Launcher.exe"
       VALUE "ProductName", "TT3 VR"
-      VALUE "ProductVersion", "0.4.1"
+      VALUE "ProductVersion", "0.4.2"
       VALUE "LegalCopyright", "MIT License"
     END
   END

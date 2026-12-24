@@ -9,7 +9,7 @@ on:
     inputs:
       version:
         description: "Version to package (without leading v)"
-        default: "0.4.1"
+        default: "0.4.2"
 
 permissions:
   contents: write
@@ -34,7 +34,7 @@ jobs:
             V="${{ inputs.version }}"
           else
             V="$(sed -n 's/^## \[\([0-9][^]]*\)\].*/\1/p' CHANGELOG.md | head -1)"
-            V="${V:-0.4.1}"
+            V="${V:-0.4.2}"
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "Packaging version $V"

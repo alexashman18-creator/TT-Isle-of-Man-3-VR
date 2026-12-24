@@ -27,6 +27,25 @@ All notable changes to TT3 VR are listed here.
 - **Analog Finger Curl (`IKLeftIndex..IKRightPinky`)**: hands open by default off the bars; analog Grip curls Middle/Ring/Pinky (and lightly Index) and analog Trigger curls Index, while gripping the bars restores the game's exact lever pose and finger IK weights untouched (~95 ms snap blend, forgiving grab radius).
 - **Auto Arm Calibration Prompt & Removal of Simple VR Boxes**: switching to `IN-GAME TRACKED` (or first launch in that mode without a saved calibration) automatically opens the arm-length calibration prompt; Simple VR Boxes mode and `VrHandsRenderer` drawing path are removed entirely.
 
+## [0.4.2] - 2026-12-24
+
+> **Note:** In-game Tracked Arms is still being refined — please comment or open an issue with your `TT3VR.log` if you spot any bugs!
+
+### Added
+- **Real in-game rider arms with In-game Tracked mode (`ArmMode=ingame_tracked`)**: tracks the game's actual gloved rider arms to your Quest 3 Touch controllers via the native PlayAll IK hook, with an automatic arm-length calibration prompt on first enable (default remains `ArmMode=ingame` on bars).
+- **Grab-to-bars, finger & thumb tracking**: hands open naturally off the bars, close smoothly with analog grip/trigger (including 3-state index pointing and thumb lift), and snap cleanly onto the real handlebars when gripping within reach.
+- **Direct 1:1 handlebar steering + lean**: turning the bars with your arms steers the front wheel directly alongside lean-to-turn when tracked arms are enabled (both auto-linked to Tracked mode).
+- **Optional Twist Throttle checkbox**: sits right under Arms in the VR menu (OFF by default, never auto-enabled); rolls the right hand visibly on the grip when enabled.
+- **Third-person stereo diagnostics**: logs per-eye view vectors and projection matrices at 1 Hz in chase cams for troubleshooting.
+
+### Fixed
+- **Tracked-arm wrist orientation**: replaced the guessed fixed controller angle with per-hand rest orientation captured on bar grab and at calibration, composed live with the game's handlebar pose for natural straight wrists and 1:1 3-DOF tracking.
+- **Visible twist throttle roll**: applied directly in the `IKHandUpdateTarget` hook so right-hand throttle twist is visible without relying on `IKSimple2BonesSolver::Solve`.
+- **Grip camera/brake conflict & full arm reach**: gripping the bars in tracked mode no longer switches cameras or locks rear brake (rear brake moves to `X` while gripping), and arm reach is decoupled from `WorldScale`.
+- **Third-person chase cam stereo**: aligned chase-cam eye offset math with OpenXR eye vectors and comfortable convergence depth (helmet cam untouched).
+- **Startup blur & config safety**: re-applies anti-aliasing cleanly on ride start, and arm calibration writes only its own INI keys so user settings like `RenderScale` are never overwritten.
+- **Removed legacy VR boxes**: removed the old blocky generated arms option from the VR menu.
+
 ## [0.4.1] - 2026-12-24
 
 ### Fixed

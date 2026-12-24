@@ -2,7 +2,7 @@
 
 **For TT Isle of Man: Ride on the Edge 3 (TT3) on Steam.** TT3 VR (`TT3VR.asi`) is an open-source, native DirectX 11 + OpenXR VR mod for **TT Isle of Man: Ride on the Edge 3** (Steam app 1924170). The game runs on KT Racing's own engine, so general-purpose injectors such as UEVR do not apply. The mod renders the game in stereo 3D with full 6DOF head tracking, adds Quest 3 Touch controller support with rumble, and switches between a flat "cinema" screen for menus and stereo VR for riding on its own.
 
-> **Beta (v0.4.1).** Expect rough edges. Please report problems with your `TT3VR.log` attached (it sits next to `TT3.exe`).
+> **Beta (v0.4.2).** Expect rough edges. Please report problems with your `TT3VR.log` attached (it sits next to `TT3.exe`).
 
 ## Features
 
@@ -200,7 +200,7 @@ cmake -S . -B build-mingw -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw64.cmake -DCMAKE
 cmake --build build-mingw
 
 # launcher + installer + portable zip (needs mingw-w64, cmake, ninja, nsis, zip, python3)
-scripts/build-release.sh 0.4.1
+scripts/build-release.sh 0.4.2
 ```
 The launcher is in `launcher/` (native Win32 C++). The NSIS script is in `installer/`. GitHub Actions builds everything on Ubuntu and attaches the files to a release when a `v*` tag is pushed.
 
