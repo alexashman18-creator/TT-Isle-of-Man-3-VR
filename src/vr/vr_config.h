@@ -104,11 +104,11 @@ struct VrConfig {
 
     // [Arms] Visible arms, free/snap arm mode and grabbable handlebars (detachable arms)
     bool arms_visible = false;            // Draw forearm + upper arm (two-bone IK) from shoulders to hands
-    int arm_mode = 1;                    // 1 = ingame (real game arms on bars, default), 2 = ingame_tracked (real game arms following Touch controllers), 0 = generated (simple VR boxes fallback)
+    int arm_mode = 1;                    // 1 = ingame (real game arms fixed on bars, default), 2 = ingame_tracked (real game arms following Touch controllers)
     bool hide_rider_arms_extra = false;  // Also hide secondary rider+0xff8 mesh in first-person while ArmMode=generated
     bool arm_length_calibrated = false;  // 1 = manual "Calibrate arms" done; auto hand-span scaling is skipped
     bool grab_bars = false;              // Squeeze grip near a virtual grip to hold the bars; both hands held = hand steering
-    float grab_radius = 0.15f;           // Metres from the virtual grip within which a squeeze grabs
+    float grab_radius = 0.22f;           // Metres from the 3D handlebar grip within which a squeeze snaps onto the bar
     float shoulder_width = 0.38f;        // Metres between shoulder joints
     float shoulder_drop = 0.22f;         // Metres below the eyes
     float shoulder_back = 0.08f;         // Metres behind the eyes

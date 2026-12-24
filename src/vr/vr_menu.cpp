@@ -134,12 +134,6 @@ enum MenuItemId {
     ITEM_GRAB_BARS,
     ITEM_GRAB_GRIP_MODE,
     ITEM_GRAB_RADIUS,
-    ITEM_GRAB_STEER_SENS,
-    ITEM_GRAB_STEER_RANGE,
-    ITEM_GRAB_TWIST,
-    ITEM_TWIST_BRAKE,
-    ITEM_TWIST_BRAKE_STRENGTH,
-    ITEM_GRAB_REAR_BRAKE,
     ITEM_LEAN_TURN,
     ITEM_HANDLEBAR,
     ITEM_OVERRIDE_PAD,
@@ -167,8 +161,8 @@ constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (1.00) | 90Hz Balanced (0.90) | 90Hz Perf (0.85)", false},
     {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Locks camera 1:1 to bike frame (Off = original camera)", false},
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
-    {ITEM_MAIN_ARMS,        "ARMS",                 "In-Game: animated on bars | Tracked: real game arms follow Touch | Boxes: fallback", false},
-    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Calibrate arm reach for In-Game Tracked or Simple VR Boxes", false},
+    {ITEM_MAIN_ARMS,        "ARMS",                 "In-Game: animated on bars | In-Game Tracked: real game arms follow Touch controllers", false},
+    {ITEM_MAIN_CALIB_ARMS,  "CALIBRATE ARMS",       "Measure arm length & shoulder width for In-Game Tracked arms", false},
     {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall cockpit and world scale (first-person)", false},
     {ITEM_MAIN_ADVANCED,    "ADVANCED SETTINGS >",  "Display, AA, view/seat, comfort, controls, haptics", false},
     {ITEM_MAIN_RESUME,      "SAVE & RESUME",        "Save settings to TT3VR.ini and close menu", false},
@@ -196,15 +190,9 @@ constexpr MenuEntry kAdvEntries[] = {
     {ITEM_HORIZON_LOCK,         "HORIZON LOCK",             "Counter bike lean roll toward the horizon (0%=natural lean)", false},
     {ITEM_VIGNETTE,             "SPEED VIGNETTE",           "Darkens peripheral edges at speed for motion comfort", false},
     {ITEM_ADV_HDR_CTRL,         "-- CONTROLS & ARMS --",    "", true},
-    {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",          "Grip near bars to hold them (In-Game Tracked & Simple VR Boxes)", false},
-    {ITEM_GRAB_GRIP_MODE,       "GRAB GRIP MODE",           "Hold grip or toggle grip on/off to stay on bars", false},
-    {ITEM_GRAB_RADIUS,          "GRAB RADIUS (M)",          "Distance to handlebar grips to grab", false},
-    {ITEM_GRAB_STEER_SENS,      "GRAB STEER SENS",          "Handlebar steering sensitivity", false},
-    {ITEM_GRAB_STEER_RANGE,     "GRAB STEER RANGE",         "Degrees of bar turn for full lock", false},
-    {ITEM_GRAB_TWIST,           "GRAB TWIST THROTTLE",      "Twist right wrist for throttle while gripping bars", false},
-    {ITEM_TWIST_BRAKE,          "TWIST BRAKE",              "Twist right wrist forward for front brake while gripping", false},
-    {ITEM_TWIST_BRAKE_STRENGTH, "TWIST BRAKE STRENGTH",     "Multiplier on twist-forward braking force", false},
-    {ITEM_GRAB_REAR_BRAKE,      "GRAB REAR BRAKE BTN",      "Button used for rear brake when Grab Handlebars is ON", false},
+    {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",          "Squeeze grip near the 3D handlebars to snap hands onto them (In-Game Tracked)", false},
+    {ITEM_GRAB_GRIP_MODE,       "GRAB GRIP MODE",           "Hold grip or toggle grip on/off to stay on the handlebars", false},
+    {ITEM_GRAB_RADIUS,          "GRAB RADIUS (M)",          "Distance from handlebar grip within which grip snaps onto bars", false},
     {ITEM_LEAN_TURN,            "LEAN-TO-TURN",             "Steer slightly by leaning your head into corners", false},
     {ITEM_HANDLEBAR,            "VIRTUAL BAR STEER",        "Steer by tilting Touch controllers without grabbing", false},
     {ITEM_OVERRIDE_PAD,         "REPLACE REAL GAMEPAD",     "Hide physical Xbox pad while Touch controllers are active", false},
@@ -232,37 +220,17 @@ constexpr int kAdvVisibleRows = 15;
 
 // Dependent items are greyed out (with an explanation in the hint bar) rather than silently fighting master settings.
 const char* DisabledReason(int id, const VrConfig& cfg) {
-    const bool tracked_or_boxes = (cfg.arm_mode == 2 || cfg.arm_mode == 0);
-    const bool generated_arms = (cfg.arm_mode == 0);
-    const bool boxes_grab_active = generated_arms && cfg.grab_bars;
+    const bool tracked_arms = (cfg.arm_mode == 2);
     switch (id) {
         case ITEM_MAIN_CALIB_ARMS:
-            return tracked_or_boxes ? nullptr : "N/A with In-Game (On Bars) — switch Arms to In-Game Tracked";
+            return tracked_arms ? nullptr : "N/A with In-Game (On Bars) — switch Arms to In-Game Tracked";
         case ITEM_GRAB_BARS:
-            return tracked_or_boxes ? nullptr : "N/A with In-Game (On Bars) — switch Arms to In-Game Tracked";
+            return tracked_arms ? nullptr : "N/A with In-Game (On Bars) — switch Arms to In-Game Tracked";
         case ITEM_GRAB_GRIP_MODE:
         case ITEM_GRAB_RADIUS:
-            if (!tracked_or_boxes) return "N/A with In-Game (On Bars) — switch Arms to In-Game Tracked";
+            if (!tracked_arms) return "N/A with In-Game (On Bars) — switch Arms to In-Game Tracked";
             if (!cfg.grab_bars) return "Set by Grab Handlebars: OFF";
             return nullptr;
-        case ITEM_GRAB_STEER_SENS:
-        case ITEM_GRAB_STEER_RANGE:
-        case ITEM_GRAB_TWIST:
-        case ITEM_GRAB_REAR_BRAKE:
-            if (!generated_arms) return "Simple VR Boxes grab-steering only (use HandlebarMode with In-Game Tracked)";
-            if (!cfg.grab_bars) return "Set by Grab Handlebars: OFF";
-            return nullptr;
-        case ITEM_TWIST_BRAKE:
-            if (!generated_arms) return "Simple VR Boxes grab-steering only";
-            if (!cfg.grab_bars) return "Set by Grab Handlebars: OFF";
-            if (cfg.grab_twist_throttle) return "Unavailable while Grab Twist Throttle is ON";
-            return nullptr;
-        case ITEM_TWIST_BRAKE_STRENGTH:
-            if (!boxes_grab_active) return "N/A: requires Arms = Simple VR Boxes + Grab Handlebars ON";
-            if (cfg.grab_twist_throttle || !cfg.twist_brake) return "Requires Twist Brake ON (and Twist Throttle OFF)";
-            return nullptr;
-        case ITEM_HANDLEBAR:
-            return boxes_grab_active ? "Overridden while Simple VR Boxes Grab Handlebars is ON" : nullptr;
         default:
             return nullptr;
     }
@@ -351,6 +319,18 @@ void VrMenu::Toggle(const EyePoseState views[2]) {
         overlay_pose_.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
         overlay_pose_.position = {0.0f, 0.0f, -1.45f};
     }
+}
+
+void VrMenu::OpenArmCalibration(const EyePoseState views[2]) {
+    if (!open_) {
+        Toggle(views);
+    }
+    page_ = 2;
+    calib_hold_since_ = 0;
+    calib_done_ = false;
+    calib_failed_ = false;
+    calib_wait_release_ = false;
+    dirty_ = true;
 }
 
 void VrMenu::Close() {
@@ -471,7 +451,7 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
         }
         cfg.shoulder_drop = 0.18f;
         cfg.arm_length_calibrated = true;
-        cfg.arms_visible = true;
+        cfg.arms_visible = false;
         calib_len_ = avg;
         calib_width_ = cfg.shoulder_width;
         calib_scale_ = cfg.arm_length_scale;
@@ -567,11 +547,11 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 cfg.grab_bars = !cfg.grab_bars;
                 Log::Line("[menu] GrabBars -> %d (ArmMode=%s)",
                           cfg.grab_bars ? 1 : 0,
-                          cfg.arm_mode == 2 ? "ingame_tracked" : (cfg.arm_mode == 1 ? "ingame" : "generated"));
+                          cfg.arm_mode == 2 ? "ingame_tracked" : "ingame");
                 changed = true;
                 break;
             case ITEM_MAIN_CALIB_ARMS:
-                if (press_a && (cfg.arm_mode == 2 || cfg.arm_mode == 0)) {
+                if (press_a && cfg.arm_mode == 2) {
                     page_ = 2;
                     calib_hold_since_ = 0;
                     calib_done_ = false;
@@ -581,28 +561,21 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 }
                 break;
             case ITEM_MAIN_ARMS: {
-                // Cycle: 1 (In-Game On Bars) -> 2 (In-Game Tracked) -> 0 (Simple VR Boxes)
-                static constexpr int kOrder[3] = {1, 2, 0};
-                int idx = (cfg.arm_mode == 2) ? 1 : (cfg.arm_mode == 0 ? 2 : 0);
-                idx = (idx + (delta < 0 ? 2 : 1)) % 3;
-                cfg.arm_mode = kOrder[idx];
-                if (cfg.arm_mode == 0) {
-                    cfg.arms_visible = true;
-                    cfg.hands_visible = true;
-                    cfg.grab_bars = true;
-                } else if (cfg.arm_mode == 2) {
-                    cfg.arms_visible = false;
-                    cfg.hands_visible = false;
-                    cfg.grab_bars = true;
-                } else {
-                    cfg.arms_visible = false;
-                    cfg.hands_visible = false;
-                    cfg.grab_bars = false;
+                cfg.arm_mode = (cfg.arm_mode == 2) ? 1 : 2;
+                cfg.arms_visible = false;
+                cfg.hands_visible = false;
+                cfg.grab_bars = (cfg.arm_mode == 2);
+                Log::Line("[menu] Arms -> %s (grab=%d)",
+                          cfg.arm_mode == 2 ? "ingame_tracked" : "ingame",
+                          cfg.grab_bars ? 1 : 0);
+                if (cfg.arm_mode == 2) {
+                    page_ = 2;
+                    calib_hold_since_ = 0;
+                    calib_done_ = false;
+                    calib_failed_ = false;
+                    calib_wait_release_ = false;
+                    dirty_ = true;
                 }
-                const char* mname = (cfg.arm_mode == 2) ? "ingame_tracked"
-                                  : (cfg.arm_mode == 1) ? "ingame" : "generated";
-                Log::Line("[menu] Arms -> %s (hands=%d arms=%d grab=%d)",
-                          mname, cfg.hands_visible ? 1 : 0, cfg.arms_visible ? 1 : 0, cfg.grab_bars ? 1 : 0);
                 changed = true;
                 break;
             }
@@ -693,37 +666,9 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 changed = true;
                 break;
             case ITEM_GRAB_RADIUS:
-                cfg.grab_radius = std::clamp(cfg.grab_radius + delta * 0.01f, 0.06f, 0.30f);
+                cfg.grab_radius = std::clamp(cfg.grab_radius + delta * 0.01f, 0.10f, 0.45f);
                 changed = true;
                 break;
-            case ITEM_GRAB_STEER_SENS:
-                cfg.grab_steer_sensitivity = std::clamp(cfg.grab_steer_sensitivity + delta * 0.05f, 0.30f, 2.00f);
-                changed = true;
-                break;
-            case ITEM_GRAB_STEER_RANGE:
-                cfg.grab_steer_range_deg = std::clamp(cfg.grab_steer_range_deg + delta * 2.0f, 10.0f, 60.0f);
-                changed = true;
-                break;
-            case ITEM_GRAB_TWIST:
-                cfg.grab_twist_throttle = !cfg.grab_twist_throttle;
-                changed = true;
-                break;
-            case ITEM_TWIST_BRAKE:
-                cfg.twist_brake = !cfg.twist_brake;
-                changed = true;
-                break;
-            case ITEM_TWIST_BRAKE_STRENGTH:
-                cfg.twist_brake_strength = std::clamp(cfg.twist_brake_strength + delta * 0.10f, 0.20f, 1.50f);
-                changed = true;
-                break;
-            case ITEM_GRAB_REAR_BRAKE: {
-                static const char* kRb[4] = {"X", "Y", "A", "B"};
-                int idx = 0;
-                for (int i = 0; i < 4; ++i) if (cfg.grab_rear_brake == kRb[i]) idx = i;
-                cfg.grab_rear_brake = kRb[(idx + delta + 4) % 4];
-                changed = true;
-                break;
-            }
             case ITEM_LEAN_TURN:
                 cfg.lean_to_turn_enabled = !cfg.lean_to_turn_enabled;
                 changed = true;
@@ -1032,7 +977,7 @@ const uint32_t* VrMenu::RenderArmCalibration(const VrConfig& cfg) {
         centre_text(rx0, rx1, 446, "AGAIN TO REDO", 2, RGBA(255, 213, 79));
         centre_text(rx0, rx1, 490, "B: DONE", 2, RGBA(255, 213, 79));
     } else {
-        centre_text(rx0, rx1, 120, "STRETCH BOTH ARMS", 3, RGBA(255, 255, 255));
+        centre_text(rx0, rx1, 120, "HOLD YOUR ARMS", 3, RGBA(255, 255, 255));
         centre_text(rx0, rx1, 154, "STRAIGHT OUT IN", 3, RGBA(255, 255, 255));
         centre_text(rx0, rx1, 188, "FRONT", 3, RGBA(255, 255, 255));
         centre_text(rx0, rx1, 236, "AND PRESS BOTH TRIGGERS", 2, RGBA(255, 213, 79));
@@ -1136,7 +1081,7 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 break;
             }
             case ITEM_MAIN_CALIB_ARMS:
-                if (cfg.arm_mode != 2 && cfg.arm_mode != 0) {
+                if (cfg.arm_mode != 2) {
                     std::snprintf(valbuf, sizeof(valbuf), "N/A");
                     val_col = RGBA(110, 122, 140);
                 } else {
@@ -1145,11 +1090,9 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 }
                 break;
             case ITEM_MAIN_ARMS: {
-                const char* label = (cfg.arm_mode == 2) ? "IN-GAME TRACKED"
-                                  : (cfg.arm_mode == 1) ? "IN-GAME (ON BARS)" : "SIMPLE VR BOXES";
+                const char* label = (cfg.arm_mode == 2) ? "IN-GAME TRACKED" : "IN-GAME (ON BARS)";
                 std::snprintf(valbuf, sizeof(valbuf), "< %s >", label);
-                val_col = (cfg.arm_mode == 2) ? RGBA(105, 240, 174)
-                        : (cfg.arm_mode == 1) ? RGBA(120, 210, 255) : RGBA(255, 213, 79);
+                val_col = (cfg.arm_mode == 2) ? RGBA(105, 240, 174) : RGBA(120, 210, 255);
                 break;
             }
             case ITEM_MAIN_WORLD_SCALE:
@@ -1223,24 +1166,6 @@ const uint32_t* VrMenu::Render(const VrConfig& cfg, bool gameplay_vr_active, con
                 break;
             case ITEM_GRAB_RADIUS:
                 std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.grab_radius);
-                break;
-            case ITEM_GRAB_STEER_SENS:
-                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.grab_steer_sensitivity);
-                break;
-            case ITEM_GRAB_STEER_RANGE:
-                std::snprintf(valbuf, sizeof(valbuf), "< %.0f >", cfg.grab_steer_range_deg);
-                break;
-            case ITEM_GRAB_TWIST:
-                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.grab_twist_throttle ? "ON" : "OFF");
-                break;
-            case ITEM_TWIST_BRAKE:
-                std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.twist_brake ? "ON" : "OFF");
-                break;
-            case ITEM_TWIST_BRAKE_STRENGTH:
-                std::snprintf(valbuf, sizeof(valbuf), "< %.2f >", cfg.twist_brake_strength);
-                break;
-            case ITEM_GRAB_REAR_BRAKE:
-                std::snprintf(valbuf, sizeof(valbuf), "< %s >", cfg.grab_rear_brake.c_str());
                 break;
             case ITEM_LEAN_TURN:
                 std::snprintf(valbuf, sizeof(valbuf), "%s", cfg.lean_to_turn_enabled ? "ON" : "OFF");

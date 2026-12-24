@@ -109,7 +109,7 @@ constexpr const char* kDefaultVrIni =
     "ArmsVisible=0\r\n"
     "ArmMode=ingame\r\n"
     "GrabBars=0\r\n"
-    "GrabRadius=0.15\r\n"
+    "GrabRadius=0.22\r\n"
     "ShoulderWidth=0.38\r\n"
     "ShoulderDrop=0.22\r\n"
     "ShoulderBack=0.08\r\n"
@@ -348,16 +348,16 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"Hands", L"HandsSnapToBars", L"0", p);
 
     // [Arms]
-    c.arms_visible = ReadIntHexOrDec(L"Arms", L"ArmsVisible", 0, p) != 0;
-    AppendIfMissing(L"Arms", L"ArmsVisible", L"0", p);
+    // Simple VR boxes have been removed; keep procedural hands/arms disabled.
+    c.hands_visible = false;
+    c.arms_visible = false;
     {
         std::string am = ReadStr(L"Arms", L"ArmMode", "ingame", p);
         for (auto& ch : am) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         if (am == "ingame_tracked" || am == "tracked" || am == "2") {
             c.arm_mode = 2;
-        } else if (am == "generated" || am == "fallback" || am == "free" || am == "boxes" || am == "0") {
-            c.arm_mode = 0;
         } else {
+            // Map ingame and any legacy generated/free/fallback/boxes/0 values cleanly to ingame (1).
             c.arm_mode = 1;
         }
         AppendIfMissing(L"Arms", L"ArmMode", L"ingame", p);
@@ -368,8 +368,8 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"Arms", L"ArmLengthCalibrated", L"0", p);
     c.grab_bars = ReadIntHexOrDec(L"Arms", L"GrabBars", 0, p) != 0;
     AppendIfMissing(L"Arms", L"GrabBars", L"0", p);
-    c.grab_radius = std::clamp(ReadFloat(L"Arms", L"GrabRadius", 0.15f, p), 0.05f, 0.40f);
-    AppendIfMissing(L"Arms", L"GrabRadius", L"0.15", p);
+    c.grab_radius = std::clamp(ReadFloat(L"Arms", L"GrabRadius", 0.22f, p), 0.10f, 0.45f);
+    AppendIfMissing(L"Arms", L"GrabRadius", L"0.22", p);
     c.shoulder_width = std::clamp(ReadFloat(L"Arms", L"ShoulderWidth", 0.38f, p), 0.20f, 0.60f);
     AppendIfMissing(L"Arms", L"ShoulderWidth", L"0.38", p);
     c.shoulder_drop = std::clamp(ReadFloat(L"Arms", L"ShoulderDrop", 0.22f, p), 0.05f, 0.45f);
@@ -478,12 +478,11 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteFloat(L"HUD", L"HudSize", c.hud_size, p);
     WriteFloat(L"HUD", L"HudHeight", c.hud_height, p);
 
-    WriteInt(L"Hands", L"HandsVisible", c.hands_visible ? 1 : 0, p);
-    WriteInt(L"Hands", L"HandsSnapToBars", c.hands_snap_to_bars ? 1 : 0, p);
+    WriteInt(L"Hands", L"HandsVisible", 0, p);
+    WriteInt(L"Hands", L"HandsSnapToBars", 0, p);
 
-    WriteInt(L"Arms", L"ArmsVisible", c.arms_visible ? 1 : 0, p);
-    const wchar_t* arm_mode_str = (c.arm_mode == 2) ? L"ingame_tracked"
-                                : (c.arm_mode == 1) ? L"ingame" : L"generated";
+    WriteInt(L"Arms", L"ArmsVisible", 0, p);
+    const wchar_t* arm_mode_str = (c.arm_mode == 2) ? L"ingame_tracked" : L"ingame";
     WritePrivateProfileStringW(L"Arms", L"ArmMode", arm_mode_str, p);
     WriteInt(L"Arms", L"GrabBars", c.grab_bars ? 1 : 0, p);
     WriteFloat(L"Arms", L"GrabRadius", c.grab_radius, p);

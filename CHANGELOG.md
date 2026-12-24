@@ -9,7 +9,9 @@ All notable changes to TT3 VR are listed here.
 ### Added
 - **In-Game Tracked Rider Arms (`ArmMode=ingame_tracked`)**: hooks TT3's native PlayAll `IKHand::UpdateTarget` (RVA `0x002BB1F0`) to drive the real motorcyclist `arms_only` mesh (gloves and leather sleeves) via the engine's built-in 2-bone IK solver from your Quest 3 Touch controllers in first-person Helmet and Cockpit views (Player 0 only; full body and other riders unaffected).
 - **Real-bar Grip-to-Bars & Finger IK Detach**: when `GrabBars=1`, reaching within `GrabRadius` of the actual 3D handlebar grip triggers the grab-ready haptic pulse and squeezing Grip (Hold or Toggle mode) smoothly blends your gloved hand onto the game's animated bar pose; releasing smoothly detaches both the hand and finger IK weights from the levers.
-- **3-way `ARMS` selector in the VR menu**: `IN-GAME (ON BARS)` (default), `IN-GAME TRACKED`, and `SIMPLE VR BOXES` fallback, with `CALIBRATE ARMS` and `GRAB HANDLEBARS` available for both tracked modes without conflicting with `HandlebarMode`.
+- **Fixed Hand-Bone Orientation & Palm Offset**: replaces bar-relative delta rotation with a fixed canonical bone-axis basis derived once per hand (`det = +1`, mirrored left/right) plus a 7.5 cm wrist-to-palm offset so gloved palms sit naturally at the Touch controller grips.
+- **Analog Finger Curl (`IKLeftIndex..IKRightPinky`)**: hands open by default off the bars; analog Grip curls Middle/Ring/Pinky (and lightly Index) and analog Trigger curls Index, while gripping the bars restores the game's exact lever pose and finger IK weights untouched (~95 ms snap blend, forgiving grab radius).
+- **Auto Arm Calibration Prompt & Removal of Simple VR Boxes**: switching to `IN-GAME TRACKED` (or first launch in that mode without a saved calibration) automatically opens the arm-length calibration prompt; Simple VR Boxes mode and `VrHandsRenderer` drawing path are removed entirely.
 
 ## [0.4.1] - 2026-12-24
 

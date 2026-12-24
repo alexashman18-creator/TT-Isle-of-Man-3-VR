@@ -29,6 +29,7 @@ public:
 
     bool IsOpen() const { return open_; }
     void Toggle(const EyePoseState views[2]);
+    void OpenArmCalibration(const EyePoseState views[2]);
     void Close();
 
     // Update menu navigation from Quest 3 controller and keyboard; returns actions to apply.

@@ -1793,8 +1793,8 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
 
     // ArmMode=ingame (1, default): keep the game's real motorcyclist arms_only mesh visible in first-person.
     // ArmMode=generated (0, fallback): hide arms_only in first-person so VrHandsRenderer replaces it.
-    const bool generated_mode = (g_cfg.arm_mode == 0);
-    const bool want_hide = generated_mode && g_vr_camera_enabled.load() && in_helmet_view;
+    // Simple VR boxes removed: always keep the game's real rider arms_only mesh visible.
+    const bool want_hide = false;
 
     if (in_helmet_view && (g_rider_arms_hide.last_logged_mode != g_cfg.arm_mode
                            || g_rider_arms_hide.last_logged_node != arms_node
@@ -1805,8 +1805,8 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
         g_rider_arms_hide.last_logged_node = arms_node;
         g_rider_arms_hide.last_logged_helmet = true;
         Log::Line("[arms] Active state: ArmMode=%s VrHandsRenderer=%s in_helmet=1 rider=%p arms_only=%p flags=0x%04X saved=0x%04X",
-                  generated_mode ? "generated" : "ingame",
-                  generated_mode ? "ON" : "OFF",
+                  g_cfg.arm_mode == 2 ? "ingame_tracked" : "ingame",
+                  "OFF",
                   reinterpret_cast<void*>(rider),
                   reinterpret_cast<void*>(arms_node),
                   cur_f0, rider_saved_flags);
@@ -1814,7 +1814,7 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
 
     if (!want_hide && !g_rider_arms_hide.arms_hidden && !g_rider_arms_hide.extra_hidden) {
         // Active guard in In-Game Rider mode: if first-person arms_only somehow lost its visible bit, restore it.
-        if (!generated_mode && in_helmet_view && arms_node >= 0x10000u) {
+        if (in_helmet_view && arms_node >= 0x10000u) {
             uint16_t f0 = 0;
             if (SafeRead(arms_node + kNodeFlags0Off, f0) && (f0 & kVisibleBit) == 0) {
                 const uint16_t rf0 = (rider_saved_flags & kVisibleBit)
@@ -1918,17 +1918,35 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
 // controller pose (when released), feeding PlayAll's own 2-bone solver on the real arms_only skeleton.
 struct NativeIkArmState {
     float free_blend[2] = {0.0f, 0.0f};      // 0.0 = on game's animated handlebar, 1.0 = following Touch
-    bool held[2] = {true, true};             // start gripping bars until user releases / moves off
+    bool held[2] = {true, true};             // start gripping bars until user releases
     bool grip_down[2] = {false, false};
     bool ready_armed[2] = {true, true};
     ULONGLONG grip_edge_tick[2] = {0, 0};
     ULONGLONG last_update_tick[2] = {0, 0};
-    Quat neutral_ctrl_q[2] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
-    bool has_neutral_q[2] = {false, false};
+
+    // Fixed canonical bone-axis basis B^T[hand] (3x3 row-major) mapping OpenXR Touch grip orientation
+    // directly to the rider's Hand bone local axes: R_bone_local = R_ctrl_local * B^T[hand].
+    // Derived once per hand as an exact signed orthogonal axis permutation (det = +1).
+    float basis_bt[2][9] = {
+        {1,0,0, 0,1,0, 0,0,1},
+        {1,0,0, 0,1,0, 0,0,1},
+    };
+    bool has_basis[2] = {false, false};
+
+    // Latest tracked hand frame in rider model space (used by finger IK objects IKLeftIndex..IKRightPinky).
+    Vec3 hand_wrist_pos[2]{};
+    Vec3 hand_x_ctrl[2]{};
+    Vec3 hand_y_ctrl[2]{};
+    Vec3 hand_z_ctrl[2]{};
+    float hand_grip[2] = {0.0f, 0.0f};
+    float hand_trigger[2] = {0.0f, 0.0f};
+    bool hand_pose_ready[2] = {false, false};
+
     bool logged_active[2] = {false, false};
     bool logged_finger = false;
 };
 NativeIkArmState g_ik_arms{};
+bool g_arm_calib_auto_prompted = false;
 
 bool ReadPlayAllShortString(std::uintptr_t str_addr, char out_buf[32], size_t& out_len) {
     out_len = 0;
@@ -1950,6 +1968,77 @@ bool ReadPlayAllShortString(std::uintptr_t str_addr, char out_buf[32], size_t& o
     return true;
 }
 
+void DeriveCanonicalHandBasis(int hand, const char* name,
+                              const float bar_local[12],
+                              const float r_inv[12],
+                              const float clean_cam[12],
+                              float out_bt[9]) {
+    float c2r[12]{};
+    MulMatrix34(r_inv, clean_cam, c2r);
+
+    // R_bar_in_cam = R_c2r^T * R_bar_local (3x3).
+    float bic[9]{};
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            bic[r * 3 + c] = c2r[0 * 4 + r] * bar_local[0 * 4 + c]
+                           + c2r[1 * 4 + r] * bar_local[1 * 4 + c]
+                           + c2r[2 * 4 + r] * bar_local[2 * 4 + c];
+        }
+    }
+
+    auto col = [&](int k) -> Vec3 { return {bic[0 * 3 + k], bic[1 * 3 + k], bic[2 * 3 + k]}; };
+    auto dot3 = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    auto cross3 = [](const Vec3& a, const Vec3& b) -> Vec3 {
+        return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    auto unit_axis = [](int idx, float sgn) -> Vec3 {
+        return {idx == 0 ? sgn : 0.0f, idx == 1 ? sgn : 0.0f, idx == 2 ? sgn : 0.0f};
+    };
+
+    const Vec3 d_fwd{0.0f, -0.32f, -0.947f};
+    int idx_fwd = 0;
+    float best_fwd = -1.0f;
+    float sgn_fwd = 1.0f;
+    for (int k = 0; k < 3; ++k) {
+        const float d = dot3(col(k), d_fwd);
+        if (std::fabs(d) > best_fwd) {
+            best_fwd = std::fabs(d);
+            idx_fwd = k;
+            sgn_fwd = (d >= 0.0f) ? 1.0f : -1.0f;
+        }
+    }
+    const Vec3 b_fwd = unit_axis(idx_fwd, sgn_fwd);
+
+    const Vec3 d_back{0.0f, 1.0f, 0.0f};
+    int idx_back = -1;
+    float best_back = -1.0f;
+    float sgn_back = 1.0f;
+    for (int k = 0; k < 3; ++k) {
+        if (k == idx_fwd) continue;
+        const float d = dot3(col(k), d_back);
+        if (std::fabs(d) > best_back) {
+            best_back = std::fabs(d);
+            idx_back = k;
+            sgn_back = (d >= 0.0f) ? 1.0f : -1.0f;
+        }
+    }
+    const Vec3 b_back = unit_axis(idx_back, sgn_back);
+
+    const Vec3 b_right = (hand == 1) ? b_back : Vec3{-b_back.x, -b_back.y, -b_back.z};
+    const Vec3 b_neg_fwd{-b_fwd.x, -b_fwd.y, -b_fwd.z};
+    const Vec3 b_thumb = cross3(b_neg_fwd, b_right);
+
+    out_bt[0] = b_right.x;   out_bt[1] = b_right.y;   out_bt[2] = b_right.z;
+    out_bt[3] = b_thumb.x;   out_bt[4] = b_thumb.y;   out_bt[5] = b_thumb.z;
+    out_bt[6] = b_neg_fwd.x; out_bt[7] = b_neg_fwd.y; out_bt[8] = b_neg_fwd.z;
+
+    const float det = dot3(b_right, cross3(b_thumb, b_neg_fwd));
+    Log::Line("[ik_arms] Fixed bone basis (%s): bar_in_cam c0=(%.2f,%.2f,%.2f) c1=(%.2f,%.2f,%.2f) c2=(%.2f,%.2f,%.2f) -> b_fwd=(%.0f,%.0f,%.0f) b_back=(%.0f,%.0f,%.0f) b_thumb=(%.0f,%.0f,%.0f) det=%.1f",
+              name,
+              bic[0], bic[3], bic[6], bic[1], bic[4], bic[7], bic[2], bic[5], bic[8],
+              b_fwd.x, b_fwd.y, b_fwd.z, b_back.x, b_back.y, b_back.z, b_thumb.x, b_thumb.y, b_thumb.z, det);
+}
+
 void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_world) {
     g_orig_ik_hand_update_target(self, rider_inv_world);
 
@@ -1960,54 +2049,87 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
 
     const auto self_addr = reinterpret_cast<std::uintptr_t>(self);
 
-    // Filter strictly to Player 0's active rider bike (captured in UpdateRiderArmsVisibility).
     const std::uintptr_t local_bike = g_local_player_bike.load();
     if (local_bike == 0) return;
     std::uintptr_t ik_bike = 0;
     if (!SafeRead(self_addr + 0x48u, ik_bike) || ik_bike != local_bike) return;
 
-    // Identify IKHand object by its PlayAll::Basic_string<char> name at +0x08.
     char name[32]{};
     size_t name_len = 0;
     if (!ReadPlayAllShortString(self_addr + 0x08u, name, name_len)) return;
 
     int hand = -1;
-    bool is_finger = false;
+    int finger_idx = -1;  // 0=Index, 1=Middle, 2=Ring, 3=Pinky
     if (std::strcmp(name, "IKLeftHand") == 0) {
         hand = 0;
     } else if (std::strcmp(name, "IKRightHand") == 0) {
         hand = 1;
-    } else if (std::strncmp(name, "IKLeft", 6) == 0
-               && std::strcmp(name, "IKLeftFoot") != 0) {
-        hand = 0;
-        is_finger = true;
-    } else if (std::strncmp(name, "IKRight", 7) == 0
-               && std::strcmp(name, "IKRightFoot") != 0) {
-        hand = 1;
-        is_finger = true;
-    } else {
+    } else if (std::strcmp(name, "IKLeftIndex") == 0)   { hand = 0; finger_idx = 0; }
+      else if (std::strcmp(name, "IKLeftMiddle") == 0)  { hand = 0; finger_idx = 1; }
+      else if (std::strcmp(name, "IKLeftRing") == 0)    { hand = 0; finger_idx = 2; }
+      else if (std::strcmp(name, "IKLeftPinky") == 0)   { hand = 0; finger_idx = 3; }
+      else if (std::strcmp(name, "IKRightIndex") == 0)  { hand = 1; finger_idx = 0; }
+      else if (std::strcmp(name, "IKRightMiddle") == 0) { hand = 1; finger_idx = 1; }
+      else if (std::strcmp(name, "IKRightRing") == 0)   { hand = 1; finger_idx = 2; }
+      else if (std::strcmp(name, "IKRightPinky") == 0)  { hand = 1; finger_idx = 3; }
+      else {
         return;
     }
 
-    // Finger IK objects (IKLeftThumb..IKRightPinky): fade their lever-IK weight to 0 as the hand
-    // lifts off the bar so fingers travel cleanly with the gloved hand instead of stretching back.
-    if (is_finger) {
+    // Finger IK objects: untouched while held on the bar; analog trigger (index) + grip (all fingers) while free.
+    if (finger_idx >= 0) {
         const float blend = std::clamp(g_ik_arms.free_blend[hand], 0.0f, 1.0f);
-        if (blend > 0.02f) {
-            float cur_w = 0.0f;
-            if (SafeRead(self_addr + 0xB0u, cur_w) && std::isfinite(cur_w)) {
-                const float new_w = cur_w * (1.0f - blend);
-                SafeWrite(self_addr + 0xB0u, new_w);
-                if (!g_ik_arms.logged_finger) {
-                    g_ik_arms.logged_finger = true;
-                    Log::Line("[ik_arms] Detaching finger IK weight while hand is off bars (e.g. %s)", name);
-                }
-            }
+        if (blend <= 0.001f || !g_ik_arms.hand_pose_ready[hand]) return;
+
+        float bar_tip_x = 0.0f, bar_tip_y = 0.0f, bar_tip_z = 0.0f, orig_w = 0.0f;
+        if (!SafeRead(self_addr + 0x80u + 3u * 4u, bar_tip_x)
+            || !SafeRead(self_addr + 0x80u + 7u * 4u, bar_tip_y)
+            || !SafeRead(self_addr + 0x80u + 11u * 4u, bar_tip_z)
+            || !SafeRead(self_addr + 0xB0u, orig_w)) {
+            return;
+        }
+        if (!std::isfinite(bar_tip_x) || !std::isfinite(bar_tip_y) || !std::isfinite(bar_tip_z)) return;
+
+        const float grip = std::clamp(g_ik_arms.hand_grip[hand], 0.0f, 1.0f);
+        const float trig = std::clamp(g_ik_arms.hand_trigger[hand], 0.0f, 1.0f);
+        const float curl = (finger_idx == 0) ? std::max(trig, grip * 0.45f) : grip;
+
+        static constexpr float kLat[4]      = { +0.028f, +0.008f, -0.012f, -0.032f };
+        static constexpr float kLenOpen[4]  = {  0.145f,  0.155f,  0.145f,  0.125f };
+        static constexpr float kLenCurl[4]  = {  0.068f,  0.065f,  0.062f,  0.058f };
+        static constexpr float kPalmCurl[4] = {  0.050f,  0.052f,  0.050f,  0.046f };
+
+        const float fwd = kLenOpen[finger_idx] + (kLenCurl[finger_idx] - kLenOpen[finger_idx]) * curl;
+        const float in_palm = std::sin(curl * 1.570796f) * kPalmCurl[finger_idx];
+        const float lat = kLat[finger_idx];
+
+        const Vec3& wp = g_ik_arms.hand_wrist_pos[hand];
+        const Vec3& xc = g_ik_arms.hand_x_ctrl[hand];
+        const Vec3& yc = g_ik_arms.hand_y_ctrl[hand];
+        const Vec3& zc = g_ik_arms.hand_z_ctrl[hand];
+        const float palm_sgn = (hand == 1) ? -1.0f : 1.0f;
+
+        const float tx = wp.x - zc.x * fwd + xc.x * (palm_sgn * in_palm) + yc.x * lat;
+        const float ty = wp.y - zc.y * fwd + xc.y * (palm_sgn * in_palm) + yc.y * lat;
+        const float tz = wp.z - zc.z * fwd + xc.z * (palm_sgn * in_palm) + yc.z * lat;
+
+        const float out_x = bar_tip_x + (tx - bar_tip_x) * blend;
+        const float out_y = bar_tip_y + (ty - bar_tip_y) * blend;
+        const float out_z = bar_tip_z + (tz - bar_tip_z) * blend;
+        const float out_w = std::clamp(orig_w + (1.0f - orig_w) * blend, 0.0f, 1.0f);
+
+        SafeWrite(self_addr + 0x80u + 3u * 4u, out_x);
+        SafeWrite(self_addr + 0x80u + 7u * 4u, out_y);
+        SafeWrite(self_addr + 0x80u + 11u * 4u, out_z);
+        SafeWrite(self_addr + 0xB0u, out_w);
+
+        if (!g_ik_arms.logged_finger) {
+            g_ik_arms.logged_finger = true;
+            Log::Line("[ik_arms] Analog finger IK active (e.g. %s, curl=%.2f, grip=%.2f, trig=%.2f)", name, curl, grip, trig);
         }
         return;
     }
 
-    // Read the game's exact handlebar grip target matrix in rider model space (self + 0x80).
     float bar_local[12]{};
     for (int i = 0; i < 12; ++i) {
         if (!SafeRead(self_addr + 0x80u + static_cast<std::uintptr_t>(i) * 4u, bar_local[i])
@@ -2023,7 +2145,6 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         }
     }
 
-    // Snapshot VR camera + controller pose under g_pose_mutex.
     EyePoseState views[2]{};
     float clean_cam[12]{};
     bool has_clean = false;
@@ -2050,9 +2171,13 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
     if (!pose_valid) return;
     const XrPosef& cpose = (hand == 0) ? ctrl.left_grip_pose : ctrl.right_grip_pose;
     const float grip_val = (hand == 0) ? ctrl.left_grip : ctrl.right_grip;
+    const float trig_val = (hand == 0) ? ctrl.left_trigger : ctrl.right_trigger;
 
-    // Convert Touch controller grip pose into TT3 world space using the exact same
-    // camera-relative math as ComputeRelativePose + ComposeCameraPose, plus calibrated arm scale.
+    if (!g_ik_arms.has_basis[hand]) {
+        DeriveCanonicalHandBasis(hand, name, bar_local, r_inv, clean_cam, g_ik_arms.basis_bt[hand]);
+        g_ik_arms.has_basis[hand] = true;
+    }
+
     Vec3 head_mid = ref_pos;
     if (views_ok && views[0].valid && views[1].valid) {
         head_mid = {
@@ -2091,21 +2216,29 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         if (!std::isfinite(ctrl_local[i])) return;
     }
 
+    const Vec3 x_ctrl{ctrl_local[0], ctrl_local[4], ctrl_local[8]};
+    const Vec3 y_ctrl{ctrl_local[1], ctrl_local[5], ctrl_local[9]};
+    const Vec3 z_ctrl{ctrl_local[2], ctrl_local[6], ctrl_local[10]};
+
+    constexpr float kPalmToWristM = 0.075f;
     const Vec3 bar_pos{bar_local[3], bar_local[7], bar_local[11]};
-    Vec3 ctrl_pos{ctrl_local[3], ctrl_local[7], ctrl_local[11]};
-    const float dx = ctrl_pos.x - bar_pos.x;
-    const float dy = ctrl_pos.y - bar_pos.y;
-    const float dz = ctrl_pos.z - bar_pos.z;
+    Vec3 ctrl_wrist_pos{
+        ctrl_local[3]  + z_ctrl.x * kPalmToWristM,
+        ctrl_local[7]  + z_ctrl.y * kPalmToWristM,
+        ctrl_local[11] + z_ctrl.z * kPalmToWristM,
+    };
+
+    const float dx = ctrl_wrist_pos.x - bar_pos.x;
+    const float dy = ctrl_wrist_pos.y - bar_pos.y;
+    const float dz = ctrl_wrist_pos.z - bar_pos.z;
     const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
 
-    // Clamp controller reach relative to the bar so a lost-tracking spike can never explode the skeleton.
     constexpr float kMaxReachFromBarM = 0.85f;
     if (dist > kMaxReachFromBarM && dist > 1e-4f) {
         const float s = kMaxReachFromBarM / dist;
-        ctrl_pos = {bar_pos.x + dx * s, bar_pos.y + dy * s, bar_pos.z + dz * s};
+        ctrl_wrist_pos = {bar_pos.x + dx * s, bar_pos.y + dy * s, bar_pos.z + dz * s};
     }
 
-    // Real-bar grip-to-bars hold/toggle state machine with grab-ready haptics.
     const ULONGLONG now = GetTickCount64();
     float dt = 0.0111f;
     if (g_ik_arms.last_update_tick[hand] != 0 && now > g_ik_arms.last_update_tick[hand]) {
@@ -2114,16 +2247,14 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
     g_ik_arms.last_update_tick[hand] = now;
 
     if (g_menu.IsOpen()) {
-        // Keep hands calmly on the bars while navigating the VR menu.
         g_ik_arms.held[hand] = true;
     } else if (!g_cfg.grab_bars) {
-        // GrabBars disabled: hands always follow Touch controllers freely.
         g_ik_arms.held[hand] = false;
     } else {
-        constexpr ULONGLONG kGripDebounceMs = 90;
+        constexpr ULONGLONG kGripDebounceMs = 80;
         const float thr_on = g_cfg.grip_threshold;
         const float thr_off = std::max(0.05f, thr_on * 0.65f);
-        const float radius = std::clamp(g_cfg.grab_radius, 0.05f, 0.45f);
+        const float radius = std::clamp(std::max(g_cfg.grab_radius, 0.20f), 0.15f, 0.45f);
 
         bool pressed_edge = false;
         if (!g_ik_arms.grip_down[hand] && grip_val >= thr_on) {
@@ -2159,42 +2290,43 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         if (want_grab_tick || want_release_tick) {
             g_input.TriggerArmHaptic(hand, want_grab_tick ? 0.65f : 0.40f, want_grab_tick ? 70u : 45u, false);
             g_ik_arms.ready_armed[hand] = false;
-            Log::Line("[ik_arms] %s hand %s real bar (dist=%.2fm, %s mode)",
+            Log::Line("[ik_arms] %s hand %s real bar (dist=%.2fm, radius=%.2fm, %s mode)",
                       hand == 0 ? "Left" : "Right",
                       want_grab_tick ? "grabbed" : "released",
-                      dist, g_cfg.grab_grip_mode == 0 ? "hold" : "toggle");
+                      dist, radius, g_cfg.grab_grip_mode == 0 ? "hold" : "toggle");
         }
 
-        // Grab-ready haptic pulse once per entry into GrabRadius, re-armed after leaving 1.35x radius.
         if (!g_ik_arms.held[hand]) {
             if (g_ik_arms.ready_armed[hand] && in_range) {
                 g_ik_arms.ready_armed[hand] = false;
                 if (g_cfg.grab_ready_haptic && g_cfg.grab_ready_strength > 0.001f) {
-                    g_input.TriggerArmHaptic(hand, g_cfg.grab_ready_strength, 40u, true);
+                    g_input.TriggerArmHaptic(hand, g_cfg.grab_ready_strength, 45u, true);
                 }
-            } else if (!g_ik_arms.ready_armed[hand] && dist > radius * 1.35f) {
+            } else if (!g_ik_arms.ready_armed[hand] && dist > radius * 1.30f) {
                 g_ik_arms.ready_armed[hand] = true;
             }
         }
     }
 
-    // Smooth exponential blend between animated handlebar pose (0) and tracked Touch pose (1).
+    // Fast, crisp snap-to-bars blend (~95 ms to 95%, tau = 32 ms).
     const float free_target = g_ik_arms.held[hand] ? 0.0f : 1.0f;
-    const float alpha = 1.0f - std::exp(-dt / 0.055f);
+    const float alpha = 1.0f - std::exp(-dt / 0.032f);
     g_ik_arms.free_blend[hand] += (free_target - g_ik_arms.free_blend[hand]) * alpha;
     if (std::fabs(free_target - g_ik_arms.free_blend[hand]) < 0.002f) {
         g_ik_arms.free_blend[hand] = free_target;
     }
     const float blend = g_ik_arms.free_blend[hand];
 
-    // Capture neutral wrist orientation while gripping the bar (or on first valid frame)
-    // so the real glove aligns 1:1 with the bar at neutral and twists naturally with the controller.
-    if (!g_ik_arms.has_neutral_q[hand] || g_ik_arms.held[hand]) {
-        g_ik_arms.neutral_ctrl_q[hand] = q_rel;
-        g_ik_arms.has_neutral_q[hand] = true;
-    }
+    g_ik_arms.hand_x_ctrl[hand] = x_ctrl;
+    g_ik_arms.hand_y_ctrl[hand] = y_ctrl;
+    g_ik_arms.hand_z_ctrl[hand] = z_ctrl;
+    g_ik_arms.hand_grip[hand] = grip_val;
+    g_ik_arms.hand_trigger[hand] = trig_val;
 
+    // While held on the bar (blend <= 0.001), leave the game's normal animated pose 100% untouched.
     if (blend <= 0.001f) {
+        g_ik_arms.hand_wrist_pos[hand] = bar_pos;
+        g_ik_arms.hand_pose_ready[hand] = false;
         if (!g_ik_arms.logged_active[hand]) {
             g_ik_arms.logged_active[hand] = true;
             Log::Line("[ik_arms] Native rider IK hook active (%s, bike=0x%llX, dist=%.2fm, held=1)",
@@ -2203,24 +2335,29 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         return;
     }
 
-    // Compute hand rotation in rider model space: apply Touch controller delta rotation onto bar_local.
+    const float* bt = g_ik_arms.basis_bt[hand];
+    float bone_mat[12]{};
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            bone_mat[r * 4 + c] = ctrl_local[r * 4 + 0] * bt[0 * 3 + c]
+                                + ctrl_local[r * 4 + 1] * bt[1 * 3 + c]
+                                + ctrl_local[r * 4 + 2] * bt[2 * 3 + c];
+        }
+    }
     const Quat q_bar = Mat34ToQuat(bar_local);
-    const Quat q_delta_cam = QuatNormalize(QuatMul(q_rel, QuatConj(g_ik_arms.neutral_ctrl_q[hand])));
-    float cam_to_rider[12]{};
-    MulMatrix34(r_inv, clean_cam, cam_to_rider);
-    const Quat q_c2r = Mat34ToQuat(cam_to_rider);
-    const Quat q_delta_local = QuatNormalize(QuatMul(QuatMul(q_c2r, q_delta_cam), QuatConj(q_c2r)));
-    const Quat q_ctrl_local = QuatNormalize(QuatMul(q_delta_local, q_bar));
-
-    const Quat out_q = QuatSlerp(q_bar, q_ctrl_local, blend);
+    const Quat q_ctrl_bone = Mat34ToQuat(bone_mat);
+    const Quat out_q = QuatSlerp(q_bar, q_ctrl_bone, blend);
     float out_r[9]{};
     QuatToMat3(out_q, out_r);
 
     const Vec3 out_p{
-        bar_pos.x + (ctrl_pos.x - bar_pos.x) * blend,
-        bar_pos.y + (ctrl_pos.y - bar_pos.y) * blend,
-        bar_pos.z + (ctrl_pos.z - bar_pos.z) * blend,
+        bar_pos.x + (ctrl_wrist_pos.x - bar_pos.x) * blend,
+        bar_pos.y + (ctrl_wrist_pos.y - bar_pos.y) * blend,
+        bar_pos.z + (ctrl_wrist_pos.z - bar_pos.z) * blend,
     };
+
+    g_ik_arms.hand_wrist_pos[hand] = out_p;
+    g_ik_arms.hand_pose_ready[hand] = true;
 
     float out_mat[12] = {
         out_r[0], out_r[1], out_r[2], out_p.x,
@@ -2235,11 +2372,10 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
 
     if (!g_ik_arms.logged_active[hand]) {
         g_ik_arms.logged_active[hand] = true;
-        Log::Line("[ik_arms] Native rider IK hook active (%s, bike=0x%llX, dist=%.2fm, blend=%.2f)",
-                  name, static_cast<unsigned long long>(local_bike), dist, blend);
+        Log::Line("[ik_arms] Native rider IK hook active (%s, bike=0x%llX, dist=%.2fm, blend=%.2f, palm_off=%.3fm)",
+                  name, static_cast<unsigned long long>(local_bike), dist, blend, kPalmToWristM);
     }
 }
-
 int __fastcall HelmetPlacementDetour(void* rider) {
     g_last_helmet_tick.store(GetTickCount64());
     const std::uintptr_t rider_addr = reinterpret_cast<std::uintptr_t>(rider);
@@ -2480,7 +2616,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                     Log::Line("[arms] Arms calibrated: saved ArmLengthScale=%.2f ShoulderWidth=%.2f to TT3VR.ini",
                               g_cfg.arm_length_scale, g_cfg.shoulder_width);
                     Log::Line("[config] saved ArmMode=%s HandsVisible=%d ArmsVisible=%d GrabBars=%d RenderScale=%.2f AutoQuality=%d GameAA=%s",
-                              g_cfg.arm_mode == 1 ? "ingame" : "generated", g_cfg.hands_visible ? 1 : 0,
+                              g_cfg.arm_mode == 2 ? "ingame_tracked" : "ingame", g_cfg.hands_visible ? 1 : 0,
                               g_cfg.arms_visible ? 1 : 0, g_cfg.grab_bars ? 1 : 0,
                               g_cfg.render_scale, g_cfg.auto_quality ? 1 : 0, GameAaName(g_cfg.game_anti_aliasing));
                 }
@@ -2596,60 +2732,8 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
             HandsRenderParams hands_params{};
             VrInput::GrabState grab_state{};
             g_input.GetGrabState(grab_state);
-            // ArmMode=ingame (1, default): show game's own motorcyclist arms on bars, never draw generated arms.
-            // ArmMode=generated (0, fallback): render 1:1 Touch VR hands + IK arms (first-person only).
-            if (!use_cinema && !g_is_third_person_cam.load() && g_cfg.arm_mode == 0) {
-                hands_params.visible = true;
-                // ArmMode=snap keeps the legacy snap-to-bars behaviour; free lets hands follow the controllers
-                hands_params.snap_to_bars = g_cfg.hands_snap_to_bars && g_cfg.arm_mode == 1;
-                hands_params.handlebar_mode = g_cfg.handlebar_mode_enabled;
-                hands_params.bar_roll_rad = g_input.LastBarRollRad();
-                hands_params.throttle = g_input.LastThrottle();
-                hands_params.left_valid = ctrl.left_pose_valid;
-                hands_params.left_pose = ctrl.left_grip_pose;
-                hands_params.right_valid = ctrl.right_pose_valid;
-                hands_params.right_pose = ctrl.right_grip_pose;
-                hands_params.finger_grip[0] = ctrl.left_grip;
-                hands_params.finger_grip[1] = ctrl.right_grip;
-                hands_params.finger_trigger[0] = ctrl.left_trigger;
-                hands_params.finger_trigger[1] = ctrl.right_trigger;
-                hands_params.thumb_touch[0] = ctrl.left_thumb_touch;
-                hands_params.thumb_touch[1] = ctrl.right_thumb_touch;
-                hands_params.index_touch[0] = ctrl.left_index_touch;
-                hands_params.index_touch[1] = ctrl.right_index_touch;
-                if (g_input.GetCalibratedBarPose(hands_params.bar_center, hands_params.bar_yaw_q)) {
-                    hands_params.has_bar_center = true;
-                } else if (g_has_reference) {
-                    const Quat ref_yaw = QuatConj(g_ref_inv_yaw);
-                    const Vec3 def_off = QuatRotate(ref_yaw, {0.0f, -0.32f, -0.38f});
-                    hands_params.bar_center = {g_ref_pos.x + def_off.x, g_ref_pos.y + def_off.y, g_ref_pos.z + def_off.z};
-                    hands_params.bar_yaw_q = {ref_yaw.x, ref_yaw.y, ref_yaw.z, ref_yaw.w};
-                    hands_params.has_bar_center = true;
-                }
-                hands_params.arms_visible = true;
-                hands_params.shoulder_width = g_cfg.shoulder_width;
-                hands_params.shoulder_drop = g_cfg.shoulder_drop;
-                hands_params.shoulder_back = g_cfg.shoulder_back;
-                // Manual calibration wins; the hand-span auto estimate is only a fallback when never calibrated.
-                hands_params.arm_length_scale = g_cfg.arm_length_scale * (g_cfg.arm_length_calibrated ? 1.0f : grab_state.arm_calib_scale);
-                if (views_ok) {
-                    hands_params.head_pose.position = {0.5f * (views[0].pose.position.x + views[1].pose.position.x),
-                                                       0.5f * (views[0].pose.position.y + views[1].pose.position.y),
-                                                       0.5f * (views[0].pose.position.z + views[1].pose.position.z)};
-                    hands_params.head_pose.orientation = views[0].pose.orientation;
-                    hands_params.head_pose_valid = views[0].valid && views[1].valid;
-                } else if (grab_state.head_pose_valid) {
-                    hands_params.head_pose = grab_state.head_pose;
-                    hands_params.head_pose_valid = true;
-                }
-                if (grab_state.enabled && grab_state.grip_pose_valid) {
-                    hands_params.held[0] = grab_state.held[0];
-                    hands_params.held[1] = grab_state.held[1];
-                    hands_params.held_pose[0] = grab_state.grip_pose[0];
-                    hands_params.held_pose[1] = grab_state.grip_pose[1];
-                    hands_params.held_pose_valid = true;
-                }
-            }
+            // Simple VR boxes removed: VrHandsRenderer is permanently disabled (hands_params.visible = false).
+            (void)grab_state;
 
             const uint32_t* overlay_rgba = nullptr;
             uint32_t overlay_w = 0, overlay_h = 0;
@@ -2680,6 +2764,13 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                         }
                     }
                 }
+            }
+            if (!use_cinema && !g_is_third_person_cam.load()
+                && g_cfg.arm_mode == 2 && !g_cfg.arm_length_calibrated
+                && !g_arm_calib_auto_prompted && !g_menu.IsOpen() && views_ok) {
+                g_arm_calib_auto_prompted = true;
+                g_menu.OpenArmCalibration(views);
+                Log::Line("[arms] Auto-opening arm-length calibration prompt (ArmMode=ingame_tracked, uncalibrated)");
             }
             if (g_menu.IsOpen()) {
                 overlay_rgba = g_menu.Render(g_cfg, !use_cinema, g_last_state_reason);
