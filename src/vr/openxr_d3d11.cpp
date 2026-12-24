@@ -187,11 +187,14 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     }
 
     if (sharpen > 0.001) {
-        // AMD FidelityFX CAS (Contrast Adaptive Sharpening) in perceptual space
+        // Noise-gated AMD FidelityFX CAS: sharpens medium-contrast edges while damping
+        // 1px alpha-tested foliage shimmer and low-level compression/streaming grain.
         float3 mn = min(min(min(pN, pS), min(pE, pW)), center);
         float3 mx = max(max(max(pN, pS), max(pE, pW)), center);
-        float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-5));
-        amp = sqrt(amp);
+        float contrast = max(max(mx.r - mn.r, mx.g - mn.g), mx.b - mn.b);
+        float noiseGate = smoothstep(0.015, 0.055, contrast);
+        float foliageDamp = 1.0 - smoothstep(0.28, 0.65, contrast) * 0.65;
+        float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-5))) * noiseGate * foliageDamp;
         float peak = -1.0 / lerp(8.0, 5.0, saturate(sharpen));
         float3 w = amp * peak;
         float3 rcpW = 1.0 / (1.0 + 4.0 * w);
@@ -386,6 +389,7 @@ constexpr ULONGLONG kXrRetryLogIntervalMs = 30000;
 }  // namespace
 
 bool OpenXrD3D11::Initialize(const std::wstring& exe_dir, ID3D11Device* device, ID3D11DeviceContext* context) {
+    if (shutdown_permanent_) return false;
     if (initialized_) return true;
     if (failed_permanently_) return false;
 
@@ -1387,37 +1391,15 @@ bool OpenXrD3D11::EnsureHudSwapchain(uint32_t w, uint32_t h) {
 }
 
 
-void OpenXrD3D11::StopForShutdown(const char* why, bool teardown_on_render_thread) {
-    if (stopped_) return;
-    stopped_ = true;
-    const bool was_running = session_running_;
+void OpenXrD3D11::StopForShutdown(const char* why, bool /*on_render_thread*/) {
+    shutdown_permanent_ = true;
+    Log::Line("[openxr] Frame submission stopped (%s); keeping XR session inert for clean OS exit",
+              why ? why : "exit");
     session_running_ = false;
-    Log::Line("[openxr] Frame submission stopped (%s); teardown=%d", why ? why : "?", teardown_on_render_thread ? 1 : 0);
-    if (!teardown_on_render_thread) return;
-
-    // Called on the render thread while the game's D3D11 device is still alive (e.g. window closed).
-    // End the OpenXR session and destroy swapchains/session cleanly BEFORE PlayAll destroys its
-    // D3D11 device, so Virtual Desktop's runtime doesn't crash releasing dead D3D11 resources.
-    // Intentionally skip xrDestroyInstance() at process exit to avoid runtime detach races.
-    if (context_) context_->Flush();
-    if (was_running && session_ != XR_NULL_HANDLE && pfn_end_session_) {
-        pfn_end_session_(session_);
-    }
-    PumpRetiredResources(true);
-    ReleasePerfQueries();
-    SafeRelease(left_eye_srv_);
-    SafeRelease(left_eye_tex_);
-    left_eye_w_ = left_eye_h_ = 0;
-    left_eye_fmt_ = DXGI_FORMAT_UNKNOWN;
-    SafeRelease(copy_srv_);
-    SafeRelease(copy_tex_);
-    copy_w_ = copy_h_ = 0;
-    copy_fmt_ = DXGI_FORMAT_UNKNOWN;
-    hands_renderer_.Shutdown();
-    hands_init_attempted_ = false;
-    TearDownXr(/*destroy_instance=*/false, /*lost=*/false);
-    if (context_) context_->Flush();
-    Log::Line("[openxr] Clean exit teardown complete (swapchains & session destroyed; instance kept for process exit)");
+    initialized_ = false;
+    frame_in_progress_ = false;
+    device_ = nullptr;
+    context_ = nullptr;
 }
 
 void OpenXrD3D11::RetireResource(IUnknown* r) {
@@ -2097,7 +2079,16 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
         const double submit_ms = static_cast<double>(qt2.QuadPart - qt1.QuadPart) * to_ms;
         acc_wait += wait_ms;
         acc_submit += submit_ms;
-        acc_period += static_cast<double>(fs.predictedDisplayPeriod) / 1.0e6;
+        const double period_ms = static_cast<double>(fs.predictedDisplayPeriod) / 1.0e6;
+        if (period_ms > 1.0 && period_ms < 50.0) {
+            runtime_refresh_hz_ = 1000.0 / period_ms;
+            if (!logged_runtime_hz_) {
+                logged_runtime_hz_ = true;
+                Log::Line("[openxr] Runtime refresh rate: %.1f Hz (frame budget: %.2f ms)",
+                          runtime_refresh_hz_, period_ms);
+            }
+        }
+        acc_period += period_ms;
         if (prev_present_end.QuadPart > 0) {
             const double frame_ms = static_cast<double>(qt0.QuadPart - prev_present_end.QuadPart) * to_ms;
             acc_cpu += frame_ms;
@@ -2105,6 +2096,9 @@ bool OpenXrD3D11::SubmitFrameInternal(ID3D11Texture2D* backbuffer,
         prev_present_end = qt2;
 
         if (sampled_gpu_game_ms >= 0.0) {
+            last_gpu_game_ms_ = (last_gpu_game_ms_ > 0.1)
+                ? (last_gpu_game_ms_ * 0.85 + sampled_gpu_game_ms * 0.15)
+                : sampled_gpu_game_ms;
             acc_gpu_game += sampled_gpu_game_ms;
             acc_gpu_blit += sampled_gpu_blit_ms;
             ++acc_gpu_n;

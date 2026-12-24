@@ -31,7 +31,7 @@ struct VrConfig {
     // resize when VR starts (4a704df behaviour) - that resize crashed on 23 Dec.
     int cinema_resolution = 0;
     int cinema_fit = 1;                  // CinemaFit: 1 = aspect (default: whole frame pillarboxed, no cut-off), 0 = crop
-    float render_scale = 1.0f;
+    float render_scale = 0.85f;
     int render_width = 0;
     int render_height = 0;
     bool fxaa_enabled = false;
@@ -82,6 +82,10 @@ struct VrConfig {
     // [Foveated] NVIDIA Variable Rate Shading (NVAPI D3D11 VRS)
     int foveated_mode = 2;               // 0=off, 1=low, 2=medium, 3=high
     float foveated_inner_radius = 0.0f;  // 0.0 = preset default; else 0.15..0.75
+    bool auto_quality = true;            // Dynamically adjusts VRS (+ RenderScale if needed) to hold target Hz
+    bool motion_foveation = true;        // Tightens outer VRS ring slightly at high bike speed
+    int target_refresh_hz = 0;           // 0 = Auto (runtime Hz), or 72 / 80 / 90 / 120
+    int camera_smoothing = 2;            // 0=Off, 1=Low, 2=Med (default), 3=High (pitch/roll/bounce damper)
 
     // [HUD] Separated HUD OpenXR quad layer
     int hud_mode = 0;                    // 0=dash, 1=floating, 2=game (original in-eye HUD)
@@ -118,7 +122,7 @@ struct VrConfig {
     // [Comfort] Motion comfort options
     float horizon_lock = 0.0f;           // 0.0 = bike lean, 1.0 = fully level horizon
     float vignette_strength = 0.0f;      // 0.0 = off, 1.0 = strong speed/turn peripheral vignette
-    float camera_shake_scale = 0.85f;    // 1.0 = raw game shake, 0.0 = max damping
+    float camera_shake_scale = 0.35f;    // 1.0 = raw game shake, 0.0 = max damping
 
     // [Haptics] Telemetry-driven richer controller rumble
     float haptics_engine_strength = 0.35f;

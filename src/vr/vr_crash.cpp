@@ -210,6 +210,7 @@ void ReportException(const char* source, EXCEPTION_POINTERS* ep) {
 }
 
 LONG CALLBACK VectoredHandler(EXCEPTION_POINTERS* ep) {
+    if (g_exiting_cleanly.load()) return EXCEPTION_CONTINUE_SEARCH;
     if (t_in_handler || !ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (!IsFatalCrashCode(code)) return EXCEPTION_CONTINUE_SEARCH;
@@ -222,6 +223,7 @@ LONG CALLBACK VectoredHandler(EXCEPTION_POINTERS* ep) {
 }
 
 LONG WINAPI UnhandledFilter(EXCEPTION_POINTERS* ep) {
+    if (g_exiting_cleanly.load()) return EXCEPTION_EXECUTE_HANDLER;
     if (!t_in_handler) {
         t_in_handler = true;
         ReportException("UNHANDLED", ep);
@@ -238,6 +240,10 @@ void InstallCrashDiagnostics(const std::wstring& dump_dir) {
     g_prev_filter = SetUnhandledExceptionFilter(&UnhandledFilter);
     AddVectoredExceptionHandler(1, &VectoredHandler);
     Log::Line("[crash] Crash diagnostics installed (VEH + UnhandledExceptionFilter + MiniDump)");
+}
+
+void DisableCrashDiagnosticsForExit() {
+    g_exiting_cleanly.store(true);
 }
 
 }  // namespace tt3_vr

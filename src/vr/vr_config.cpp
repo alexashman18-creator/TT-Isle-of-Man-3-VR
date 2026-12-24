@@ -53,7 +53,7 @@ constexpr const char* kDefaultVrIni =
     "; 1 = render TT3 natively at OpenXR per-eye resolution (Borderless/Windowed mode)\r\n"
     "ForceVrResolution=1\r\n"
     "; Multiplier on headset recommended per-eye resolution (1.0 = 1:1 native 2688x2880; 0.85 for higher FPS)\r\n"
-    "RenderScale=1.00\r\n"
+    "RenderScale=0.85\r\n"
     "; Optional explicit render width/height in pixels (0 = auto from OpenXR recommended size * RenderScale)\r\n"
     "RenderWidth=0\r\n"
     "RenderHeight=0\r\n"
@@ -209,7 +209,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
         for (auto& ch : cf) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         c.cinema_fit = (cf == "aspect") ? 1 : 0;
     }
-    c.render_scale = std::clamp(ReadFloat(L"VR", L"RenderScale", 1.0f, p), 0.5f, 1.5f);
+    c.render_scale = std::clamp(ReadFloat(L"VR", L"RenderScale", 0.85f, p), 0.5f, 1.5f);
     c.render_width = std::clamp(ReadIntHexOrDec(L"VR", L"RenderWidth", 0, p), 0, 4096);
     c.render_height = std::clamp(ReadIntHexOrDec(L"VR", L"RenderHeight", 0, p), 0, 4096);
     c.fxaa_enabled = ReadIntHexOrDec(L"VR", L"FXAA", 0, p) != 0;
@@ -268,6 +268,14 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     }
     c.foveated_inner_radius = std::clamp(ReadFloat(L"Foveated", L"FoveatedInnerRadius", 0.0f, p), 0.0f, 0.75f);
     AppendIfMissing(L"Foveated", L"FoveatedInnerRadius", L"0.00", p);
+    c.auto_quality = ReadInt(L"Foveated", L"AutoQuality", 1, p) != 0;
+    AppendIfMissing(L"Foveated", L"AutoQuality", L"1", p);
+    c.motion_foveation = ReadInt(L"Foveated", L"MotionFoveation", 1, p) != 0;
+    AppendIfMissing(L"Foveated", L"MotionFoveation", L"1", p);
+    c.target_refresh_hz = std::clamp(ReadInt(L"VR", L"TargetRefreshHz", 0, p), 0, 144);
+    AppendIfMissing(L"VR", L"TargetRefreshHz", L"0", p);
+    c.camera_smoothing = std::clamp(ReadInt(L"Comfort", L"CameraSmoothing", 2, p), 0, 3);
+    AppendIfMissing(L"Comfort", L"CameraSmoothing", L"2", p);
 
     // [HUD]
     {
@@ -347,7 +355,7 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"Comfort", L"HorizonLock", L"0.00", p);
     c.vignette_strength = std::clamp(ReadFloat(L"Comfort", L"VignetteStrength", 0.0f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Comfort", L"VignetteStrength", L"0.00", p);
-    c.camera_shake_scale = std::clamp(ReadFloat(L"Comfort", L"CameraShakeScale", 0.85f, p), 0.0f, 1.0f);
+    c.camera_shake_scale = std::clamp(ReadFloat(L"Comfort", L"CameraShakeScale", 0.35f, p), 0.0f, 1.0f);
     AppendIfMissing(L"Comfort", L"CameraShakeScale", L"0.85", p);
 
     // [Haptics]
@@ -394,6 +402,10 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     static const wchar_t* kFovNames[4] = {L"off", L"low", L"medium", L"high"};
     WritePrivateProfileStringW(L"Foveated", L"Foveated", kFovNames[std::clamp(c.foveated_mode, 0, 3)], p);
     WriteFloat(L"Foveated", L"FoveatedInnerRadius", c.foveated_inner_radius, p);
+    WriteInt(L"Foveated", L"AutoQuality", c.auto_quality ? 1 : 0, p);
+    WriteInt(L"Foveated", L"MotionFoveation", c.motion_foveation ? 1 : 0, p);
+    WriteInt(L"VR", L"TargetRefreshHz", c.target_refresh_hz, p);
+    WriteInt(L"Comfort", L"CameraSmoothing", c.camera_smoothing, p);
 
     static const wchar_t* kHudNames[3] = {L"dash", L"floating", L"game"};
     WritePrivateProfileStringW(L"HUD", L"HudMode", kHudNames[std::clamp(c.hud_mode, 0, 2)], p);

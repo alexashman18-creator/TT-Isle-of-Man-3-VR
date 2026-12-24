@@ -112,6 +112,16 @@ VrMenu g_menu;
 VrFoveated g_foveated;
 VrHapticsSynth g_haptics;
 bool g_foveated_init_attempted = false;
+int g_auto_vrs_boost = 0;            // 0..2 extra VRS aggressiveness from AutoQuality
+float g_auto_vrs_radius_delta = 0.0f;
+ULONGLONG g_auto_quality_last_step = 0;
+ULONGLONG g_auto_scale_last_step = 0;
+int g_auto_over_budget_ticks = 0;
+int g_auto_under_budget_ticks = 0;
+float g_bike_speed_mps = 0.0f;
+float g_prev_bike_pos[3] = {0.0f, 0.0f, 0.0f};
+ULONGLONG g_prev_bike_pos_tick = 0;
+bool g_has_prev_bike_pos = false;
 
 // Feature 2: Offscreen HUD capture target
 ID3D11Texture2D* g_hud_tex = nullptr;
@@ -1158,9 +1168,15 @@ void __fastcall HudRendererRenderDetour(void* self, void* rt, void* list, void* 
 }
 
 void ApplyComfortToCamera(float clean[12]) {
-    // 1. CameraShakeScale (low-pass filter high-frequency shake/bob, blending filtered->raw by scale)
+    // 1. Camera Stabilisation: combines CameraSmoothing (0=Off, 1=Low, 2=Med, 3=High) and
+    // CameraShakeScale. Keeps yaw and real cornering lean responsive while damping high-frequency
+    // pitch/roll micro-jitter and vertical (Y) suspension bounce.
+    static constexpr float kSmoothStrength[4] = {0.0f, 0.35f, 0.62f, 0.84f};
+    const int sm_idx = std::clamp(g_cfg.camera_smoothing, 0, 3);
     const float shake_scale = std::clamp(g_cfg.camera_shake_scale, 0.0f, 1.0f);
-    if (shake_scale < 0.999f) {
+    const float damp = std::max(kSmoothStrength[sm_idx], 1.0f - shake_scale);
+
+    if (damp > 0.01f) {
         if (!g_has_smooth_cam) {
             std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
             g_has_smooth_cam = true;
@@ -1171,28 +1187,50 @@ void ApplyComfortToCamera(float clean[12]) {
             if (dx * dx + dy * dy + dz * dz > 36.0f) {
                 std::memcpy(g_smooth_cam, clean, sizeof(g_smooth_cam));
             } else {
-                // Smooth factor: tighter tracking at higher scale, heavier damping toward 0
-                const float alpha_pos = 0.25f + 0.65f * shake_scale;
-                const float alpha_rot = 0.14f + 0.60f * shake_scale;
+                // Keep horizontal X/Z position tight so we never lag behind the bike,
+                // smooth vertical Y suspension bounce more strongly.
+                const float a_xz = std::clamp(0.75f - 0.30f * damp, 0.35f, 0.90f);
+                const float a_y  = std::clamp(0.32f - 0.22f * damp, 0.07f, 0.45f);
+                // Keep forward horizontal yaw tight, smooth pitch (col2.y) and roll (col0.y, col1) jitter.
+                const float a_yaw = std::clamp(0.70f - 0.25f * damp, 0.35f, 0.90f);
+                const float a_pr  = std::clamp(0.28f - 0.20f * damp, 0.06f, 0.40f);
+
+                g_smooth_cam[3]  += (clean[3]  - g_smooth_cam[3])  * a_xz;
+                g_smooth_cam[7]  += (clean[7]  - g_smooth_cam[7])  * a_y;
+                g_smooth_cam[11] += (clean[11] - g_smooth_cam[11]) * a_xz;
+
+                // Horizontal forward components (col2.x, col2.z) track tightly; pitch (col2.y) smoothed
+                g_smooth_cam[2]  += (clean[2]  - g_smooth_cam[2])  * a_yaw;
+                g_smooth_cam[6]  += (clean[6]  - g_smooth_cam[6])  * a_pr;
+                g_smooth_cam[10] += (clean[10] - g_smooth_cam[10]) * a_yaw;
+
+                // Right/up axes (roll) smoothed against road judder while still tracking real lean
                 for (int r = 0; r < 3; ++r) {
-                    for (int c = 0; c < 3; ++c) {
-                        g_smooth_cam[r * 4 + c] += (clean[r * 4 + c] - g_smooth_cam[r * 4 + c]) * alpha_rot;
-                    }
-                    g_smooth_cam[r * 4 + 3] += (clean[r * 4 + 3] - g_smooth_cam[r * 4 + 3]) * alpha_pos;
+                    g_smooth_cam[r * 4 + 0] += (clean[r * 4 + 0] - g_smooth_cam[r * 4 + 0]) * a_pr;
+                    g_smooth_cam[r * 4 + 1] += (clean[r * 4 + 1] - g_smooth_cam[r * 4 + 1]) * a_pr;
                 }
-                for (int i = 0; i < 12; ++i) {
-                    clean[i] = g_smooth_cam[i] + (clean[i] - g_smooth_cam[i]) * shake_scale;
+
+                // Blend smoothed -> raw using (1 - damp) on jitter-prone axes
+                const float raw_mix = std::clamp(1.0f - damp, 0.08f, 1.0f);
+                clean[3]  = g_smooth_cam[3]  + (clean[3]  - g_smooth_cam[3])  * std::max(raw_mix, 0.65f);
+                clean[7]  = g_smooth_cam[7]  + (clean[7]  - g_smooth_cam[7])  * raw_mix;
+                clean[11] = g_smooth_cam[11] + (clean[11] - g_smooth_cam[11]) * std::max(raw_mix, 0.65f);
+                clean[6]  = g_smooth_cam[6]  + (clean[6]  - g_smooth_cam[6])  * raw_mix;
+                clean[2]  = g_smooth_cam[2]  + (clean[2]  - g_smooth_cam[2])  * std::max(raw_mix, 0.65f);
+                clean[10] = g_smooth_cam[10] + (clean[10] - g_smooth_cam[10]) * std::max(raw_mix, 0.65f);
+                for (int r = 0; r < 3; ++r) {
+                    clean[r * 4 + 0] = g_smooth_cam[r * 4 + 0] + (clean[r * 4 + 0] - g_smooth_cam[r * 4 + 0]) * raw_mix;
+                    clean[r * 4 + 1] = g_smooth_cam[r * 4 + 1] + (clean[r * 4 + 1] - g_smooth_cam[r * 4 + 1]) * raw_mix;
                 }
+
                 // Re-orthonormalize basis columns (col0=right, col1=up, col2=back)
                 Vec3 c2{clean[2], clean[6], clean[10]};
                 const float l2 = std::sqrt(c2.x * c2.x + c2.y * c2.y + c2.z * c2.z);
                 if (l2 > 1e-5f) { c2.x /= l2; c2.y /= l2; c2.z /= l2; }
                 Vec3 c1{clean[1], clean[5], clean[9]};
-                // c0 = normalize(cross(c1, c2))
                 Vec3 c0{c1.y * c2.z - c1.z * c2.y, c1.z * c2.x - c1.x * c2.z, c1.x * c2.y - c1.y * c2.x};
                 const float l0 = std::sqrt(c0.x * c0.x + c0.y * c0.y + c0.z * c0.z);
                 if (l0 > 1e-5f) { c0.x /= l0; c0.y /= l0; c0.z /= l0; }
-                // c1 = cross(c2, c0)
                 c1 = {c2.y * c0.z - c2.z * c0.y, c2.z * c0.x - c2.x * c0.z, c2.x * c0.y - c2.y * c0.x};
                 clean[0] = c0.x; clean[4] = c0.y; clean[8]  = c0.z;
                 clean[1] = c1.x; clean[5] = c1.y; clean[9]  = c1.z;
@@ -1356,14 +1394,115 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
     }
 }
 
+void ComputeEffectiveVrs(int& out_mode, float& out_radius) {
+    out_mode = std::clamp(g_cfg.foveated_mode + (g_cfg.auto_quality ? g_auto_vrs_boost : 0), 0, 3);
+    if (out_mode == 0) {
+        out_radius = 0.0f;
+        return;
+    }
+    static constexpr float kBaseRadii[4] = {0.0f, 0.48f, 0.38f, 0.30f};
+    float base_r = (g_cfg.foveated_inner_radius > 0.01f) ? g_cfg.foveated_inner_radius : kBaseRadii[out_mode];
+    if (g_cfg.auto_quality) base_r -= g_auto_vrs_radius_delta;
+    if (g_cfg.motion_foveation && g_bike_speed_mps > 25.0f) {
+        // Above ~90 km/h up to ~270 km/h, tighten outer VRS ring by up to -0.07 (center apex stays 1x1)
+        const float t = std::clamp((g_bike_speed_mps - 25.0f) / 50.0f, 0.0f, 1.0f);
+        base_r -= 0.07f * t;
+    }
+    // Quantize to 0.02 steps so VRS mask texture doesn't rebuild every frame
+    out_radius = std::round(std::clamp(base_r, 0.24f, 0.70f) * 50.0f) / 50.0f;
+}
+
+void UpdateAutoQualityAndSpeed() {
+    const ULONGLONG now = GetTickCount64();
+    if (g_has_bike_world) {
+        if (!g_has_prev_bike_pos) {
+            g_prev_bike_pos[0] = g_last_bike_world[3];
+            g_prev_bike_pos[1] = g_last_bike_world[7];
+            g_prev_bike_pos[2] = g_last_bike_world[11];
+            g_prev_bike_pos_tick = now;
+            g_has_prev_bike_pos = true;
+        } else if (now > g_prev_bike_pos_tick && (now - g_prev_bike_pos_tick) >= 40) {
+            const float dt = static_cast<float>(now - g_prev_bike_pos_tick) * 0.001f;
+            const float dx = g_last_bike_world[3] - g_prev_bike_pos[0];
+            const float dy = g_last_bike_world[7] - g_prev_bike_pos[1];
+            const float dz = g_last_bike_world[11] - g_prev_bike_pos[2];
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist < 100.0f && dt > 0.001f) {
+                const float spd = dist / dt;
+                g_bike_speed_mps = g_bike_speed_mps * 0.85f + spd * 0.15f;
+            } else {
+                g_bike_speed_mps = 0.0f;
+            }
+            g_prev_bike_pos[0] = g_last_bike_world[3];
+            g_prev_bike_pos[1] = g_last_bike_world[7];
+            g_prev_bike_pos[2] = g_last_bike_world[11];
+            g_prev_bike_pos_tick = now;
+        }
+    }
+
+    if (!g_cfg.auto_quality || !g_vr_camera_enabled.load() || !g_xr.IsSessionRunning()) return;
+    if (now - g_auto_quality_last_step < 1000) return;
+    g_auto_quality_last_step = now;
+
+    const double gpu_ms = g_xr.LastGpuGameMs();
+    if (gpu_ms <= 0.5) return;
+    const double target_hz = (g_cfg.target_refresh_hz >= 60)
+        ? static_cast<double>(g_cfg.target_refresh_hz)
+        : (g_xr.RuntimeRefreshHz() >= 60.0 ? g_xr.RuntimeRefreshHz() : 90.0);
+    const double budget_ms = 1000.0 / target_hz;
+
+    if (gpu_ms > budget_ms * 0.90) {
+        ++g_auto_over_budget_ticks;
+        g_auto_under_budget_ticks = 0;
+        if (g_auto_over_budget_ticks >= 2) {
+            if (g_cfg.foveated_mode + g_auto_vrs_boost < 3) {
+                ++g_auto_vrs_boost;
+                g_auto_over_budget_ticks = 0;
+                Log::Line("[auto-quality] gpu=%.2f ms > %.2f ms (%.0f Hz) -> VRS boost=%d",
+                          gpu_ms, budget_ms * 0.90, target_hz, g_auto_vrs_boost);
+            } else if (g_auto_vrs_radius_delta < 0.06f) {
+                g_auto_vrs_radius_delta += 0.03f;
+                g_auto_over_budget_ticks = 0;
+                Log::Line("[auto-quality] gpu=%.2f ms > %.2f ms -> VRS radius delta=%.2f",
+                          gpu_ms, budget_ms * 0.90, g_auto_vrs_radius_delta);
+            } else if (g_auto_over_budget_ticks >= 6 && g_cfg.render_scale > 0.805f && (now - g_auto_scale_last_step) > 20000) {
+                g_cfg.render_scale = std::max(0.80f, g_cfg.render_scale - 0.05f);
+                g_vr_resize_triggered.store(false);
+                g_auto_scale_last_step = now;
+                g_auto_over_budget_ticks = 0;
+                Log::Line("[auto-quality] Sustained over budget (gpu=%.2f ms) -> RenderScale=%.2f",
+                          gpu_ms, g_cfg.render_scale);
+            }
+        }
+    } else if (gpu_ms < budget_ms * 0.74) {
+        ++g_auto_under_budget_ticks;
+        g_auto_over_budget_ticks = 0;
+        if (g_auto_under_budget_ticks >= 4) {
+            if (g_auto_vrs_radius_delta > 0.005f) {
+                g_auto_vrs_radius_delta = std::max(0.0f, g_auto_vrs_radius_delta - 0.03f);
+                g_auto_under_budget_ticks = 0;
+            } else if (g_auto_vrs_boost > 0) {
+                --g_auto_vrs_boost;
+                g_auto_under_budget_ticks = 0;
+            }
+        }
+    } else {
+        g_auto_over_budget_ticks = 0;
+        g_auto_under_budget_ticks = 0;
+    }
+}
+
 void ApplyVrsUnderLock(int eye, const XrFovf& fov) {
-    if (!g_foveated.IsAvailable() || g_cfg.foveated_mode <= 0 || !g_xr.Context()) return;
+    int eff_mode = 0;
+    float eff_rad = 0.0f;
+    ComputeEffectiveVrs(eff_mode, eff_rad);
+    if (!g_foveated.IsAvailable() || eff_mode <= 0 || !g_xr.Context()) return;
     const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
     const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
     void* vdev = g_get_video_device ? g_get_video_device() : nullptr;
     const bool locked = (vdev != nullptr && g_dx11_lock_context != nullptr && g_dx11_unlock_context != nullptr);
     if (locked) g_dx11_lock_context(vdev);
-    g_foveated.BeginScenePass(g_xr.Context(), eye, bw, bh, fov, g_cfg.foveated_mode, g_cfg.foveated_inner_radius);
+    g_foveated.BeginScenePass(g_xr.Context(), eye, bw, bh, fov, eff_mode, eff_rad);
     if (locked) g_dx11_unlock_context(vdev);
 }
 
@@ -1468,10 +1607,13 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
             captured = g_xr.CaptureLeftEye(bb);
             bb->Release();
         }
-        if (captured && g_foveated.IsAvailable() && g_cfg.foveated_mode > 0 && g_xr.Context()) {
+        int eff_mode = 0;
+        float eff_rad = 0.0f;
+        ComputeEffectiveVrs(eff_mode, eff_rad);
+        if (captured && g_foveated.IsAvailable() && eff_mode > 0 && g_xr.Context()) {
             const uint32_t bw = g_xr.BackbufferWidth() > 0 ? g_xr.BackbufferWidth() : g_xr.RecommendedWidth();
             const uint32_t bh = g_xr.BackbufferHeight() > 0 ? g_xr.BackbufferHeight() : g_xr.RecommendedHeight();
-            g_foveated.BeginScenePass(g_xr.Context(), 1, bw, bh, g_dual_views[1].fov, g_cfg.foveated_mode, g_cfg.foveated_inner_radius);
+            g_foveated.BeginScenePass(g_xr.Context(), 1, bw, bh, g_dual_views[1].fov, eff_mode, eff_rad);
         }
         if (locked) g_dx11_unlock_context(vdev);
     }
@@ -1599,6 +1741,7 @@ HWND g_present_hwnd = nullptr;
 
 void StopVrSubmission(const char* why, bool on_render_thread = true) {
     if (g_xr_submit_stopped.exchange(true)) return;
+    DisableCrashDiagnosticsForExit();
     g_xr.StopForShutdown(why, on_render_thread);
     g_active_swapchain = nullptr;
     g_dual_left_captured = false;
@@ -1641,7 +1784,12 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
         if (sc_dev) g_present_device = sc_dev;
     }
 
-    g_active_swapchain = g_xr_submit_stopped.load() ? nullptr : pSwapChain;
+    if (g_xr_submit_stopped.load()) {
+        g_active_swapchain = nullptr;
+        t_in_present = false;
+        return g_orig_present(pSwapChain, SyncInterval, Flags);
+    }
+    g_active_swapchain = pSwapChain;
 
     if (!g_game_hwnd) {
         DXGI_SWAP_CHAIN_DESC scd{};
@@ -1709,6 +1857,7 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                           trace_p, g_vr_camera_enabled.load() ? 1 : 0, rendered_3d ? 1 : 0, g_cfg.stereo_mode);
             }
             UpdateAutoSwitch();
+            UpdateAutoQualityAndSpeed();
 
             // Controller state, VR Menu toggle (L3+R3), menu update, immersive steering & haptics
             const XrControllerState ctrl = g_xr.GetControllerState();
@@ -1750,6 +1899,9 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                 if (ma.save_requested) {
                     SaveVrConfig(g_exe_dir + L"\\TT3VR.ini", g_cfg);
                     Log::Line("[config] Saved settings from VR Menu to TT3VR.ini");
+                }
+                if (!g_menu.IsOpen()) {
+                    g_input.NotifyMenuToggled();
                 }
             }
 
@@ -2219,6 +2371,7 @@ void InitializeVrMod() {
 // on normal termination and from DLL_PROCESS_DETACH).
 void NotifyProcessExiting() {
     g_xr_submit_stopped.store(true);
+    DisableCrashDiagnosticsForExit();
     g_active_swapchain = nullptr;
 }
 

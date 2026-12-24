@@ -121,6 +121,8 @@ public:
                                    const HandsRenderParams* hands_params = nullptr);
     void RecordDualCpuTimings(double eye0_ms, double eye1_ms);
     void MarkDualEye0GpuEnd();
+    double LastGpuGameMs() const { return last_gpu_game_ms_; }
+    double RuntimeRefreshHz() const { return runtime_refresh_hz_; }
 
     // Latest predicted poses/FOVs for the next game frame.
     bool GetLatestViews(EyePoseState out_views[2]) const;
@@ -371,6 +373,10 @@ private:
     double last_eye0_cpu_ms_ = 0.0;
     double last_eye1_cpu_ms_ = 0.0;
     bool has_dual_cpu_ms_ = false;
+    double last_gpu_game_ms_ = 0.0;
+    double runtime_refresh_hz_ = 0.0;
+    bool logged_runtime_hz_ = false;
+    bool shutdown_permanent_ = false;
 };
 
 }  // namespace tt3_vr
