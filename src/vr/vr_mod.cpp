@@ -1696,13 +1696,18 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
 struct RiderArmsHideState {
     bool disabled = false;
     bool arms_hidden = false;
+    std::uintptr_t rider = 0;
     std::uintptr_t arms_node = 0;
     uint16_t saved_arms_flags[2] = {0, 0};
     bool extra_hidden = false;
     std::uintptr_t extra_node = 0;
     uint16_t saved_extra_flags[2] = {0, 0};
+    int last_logged_mode = -1;
+    std::uintptr_t last_logged_node = 0;
+    bool last_logged_helmet = false;
 };
 RiderArmsHideState g_rider_arms_hide;
+std::atomic<ULONGLONG> g_last_in_helmet_tick{0};
 
 // Identify local Player 0's rider in HelmetPlacement (0x5A3B30).
 // HelmetPlacement runs for every rider in the race (player + AI / split-screen).
@@ -1746,7 +1751,21 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
         return;
     }
     const bool in_helmet_view = (not_in_helmet == 0);
-    g_in_helmet_view.store(in_helmet_view);
+    const ULONGLONG now_tick = GetTickCount64();
+    if (in_helmet_view) {
+        g_last_in_helmet_tick.store(now_tick);
+        g_in_helmet_view.store(true);
+    } else if (now_tick - g_last_in_helmet_tick.load() > 150) {
+        // Only clear g_in_helmet_view if no local rider reported in_helmet_view within 150 ms.
+        // Prevents a second GPVehicleShaders instance (e.g. ghost/opponent bike) from clobbering it every frame.
+        g_in_helmet_view.store(false);
+    }
+
+    // If another rider instance already owns the active hide state, ignore other riders completely.
+    if ((g_rider_arms_hide.arms_hidden || g_rider_arms_hide.extra_hidden)
+        && g_rider_arms_hide.rider != 0 && rider != g_rider_arms_hide.rider) {
+        return;
+    }
 
     std::uintptr_t arms_node = 0;
     if (!SafeRead(rider + kRiderArmsOnlyOff, arms_node)) {
@@ -1760,6 +1779,22 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
     // ArmMode=generated (0, fallback): hide arms_only in first-person so VrHandsRenderer replaces it.
     const bool generated_mode = (g_cfg.arm_mode == 0);
     const bool want_hide = generated_mode && g_vr_camera_enabled.load() && in_helmet_view;
+
+    if (in_helmet_view && (g_rider_arms_hide.last_logged_mode != g_cfg.arm_mode
+                           || g_rider_arms_hide.last_logged_node != arms_node
+                           || !g_rider_arms_hide.last_logged_helmet)) {
+        uint16_t cur_f0 = 0;
+        if (arms_node >= 0x10000u) SafeRead(arms_node + kNodeFlags0Off, cur_f0);
+        g_rider_arms_hide.last_logged_mode = g_cfg.arm_mode;
+        g_rider_arms_hide.last_logged_node = arms_node;
+        g_rider_arms_hide.last_logged_helmet = true;
+        Log::Line("[arms] Active state: ArmMode=%s VrHandsRenderer=%s in_helmet=1 rider=%p arms_only=%p flags=0x%04X saved=0x%04X",
+                  generated_mode ? "generated" : "ingame",
+                  generated_mode ? "ON" : "OFF",
+                  reinterpret_cast<void*>(rider),
+                  reinterpret_cast<void*>(arms_node),
+                  cur_f0, rider_saved_flags);
+    }
 
     if (!want_hide && !g_rider_arms_hide.arms_hidden && !g_rider_arms_hide.extra_hidden) {
         // Active guard in In-Game Rider mode: if first-person arms_only somehow lost its visible bit, restore it.
@@ -1788,6 +1823,7 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
             const uint16_t nf0 = static_cast<uint16_t>(f0 & ~kHideMask);
             const uint16_t nf1 = static_cast<uint16_t>(f1 & ~kHideMask);
             if (!g_rider_arms_hide.arms_hidden || g_rider_arms_hide.arms_node != arms_node) {
+                g_rider_arms_hide.rider = rider;
                 g_rider_arms_hide.arms_node = arms_node;
                 g_rider_arms_hide.saved_arms_flags[0] = (f0 != 0) ? f0 : rider_saved_flags;
                 g_rider_arms_hide.saved_arms_flags[1] = (f1 != 0) ? f1 : rider_saved_flags;
@@ -1838,6 +1874,7 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
             }
             g_rider_arms_hide.arms_hidden = false;
             g_rider_arms_hide.arms_node = 0;
+            if (!g_rider_arms_hide.extra_hidden) g_rider_arms_hide.rider = 0;
         }
         if (g_rider_arms_hide.extra_hidden) {
             std::uintptr_t extra_node = 0;
@@ -1852,6 +1889,7 @@ void UpdateRiderArmsVisibility(std::uintptr_t rider) {
             }
             g_rider_arms_hide.extra_hidden = false;
             g_rider_arms_hide.extra_node = 0;
+            if (!g_rider_arms_hide.arms_hidden) g_rider_arms_hide.rider = 0;
         }
     }
 }
