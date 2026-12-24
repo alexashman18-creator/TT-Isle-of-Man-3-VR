@@ -860,81 +860,116 @@ void RoundRect(uint32_t* px, float cx, float cy, float hw, float hh, float rad, 
         }
 }
 
-// Draws the demo figure centred at (cx, cy). anim_t: seconds. held: trigger-hold progress 0..1.
+// Side-profile demo figure (facing right, toward the instructions). anim_t: seconds. held: trigger-hold progress 0..1.
 void DrawCalibFigure(uint32_t* px, float cx, float cy, float anim_t, float held, bool success) {
     const Col body = MkCol(150, 200, 245);
     const Col body_dark = MkCol(96, 150, 210);
+    const Col far_arm = MkCol(78, 120, 172);
     const Col suit = MkCol(38, 52, 78);
     const Col accent = MkCol(200, 40, 40);
     const Col ctrl_body = MkCol(28, 32, 42);
     const Col ctrl_edge = MkCol(120, 140, 170);
     const float pulse = 0.5f + 0.5f * std::sin(anim_t * 6.2831853f * 1.1f);
     const Col trig = MixCol(MkCol(255, 170, 40), MkCol(255, 240, 170), pulse);
+    const Col tc = (success || held > 0.0f) ? MkCol(105, 240, 174) : trig;
 
-    // Soft backdrop disc
     FillDisc(px, cx, cy + 10, 150, MkCol(20, 36, 62), 0.85f);
     Ring(px, cx, cy + 10, 150, 2.0f, MkCol(56, 130, 210), 0.7f);
 
-    // Legs
-    Capsule(px, cx - 20, cy + 60, cx - 26, cy + 135, 13, body_dark);
-    Capsule(px, cx + 20, cy + 60, cx + 26, cy + 135, 13, body_dark);
-    RoundRect(px, cx - 30, cy + 140, 17, 7, 6, suit);
-    RoundRect(px, cx + 30, cy + 140, 17, 7, 6, suit);
-    // Torso (racing suit) with a centre stripe
-    RoundRect(px, cx, cy + 18, 46, 58, 22, suit);
-    RoundRect(px, cx, cy + 18, 6, 50, 5, accent);
-    // Neck + head + helmet visor
-    Capsule(px, cx, cy - 36, cx, cy - 50, 9, body_dark);
-    FillDisc(px, cx, cy - 74, 29, body);
-    RoundRect(px, cx, cy - 76, 21, 9, 6, MkCol(20, 30, 50));
-    RoundRect(px, cx, cy - 98, 20, 5, 4, accent);
-
-    // Arms: animate from hanging at the sides to raised forward/out at shoulder height (front view:
-    // arms reach toward the viewer, drawn slightly outward), then hold.
+    // Arms swing from hanging down to straight forward (to the right) at shoulder height.
     const float period = 3.2f;
-    float ph = std::fmod(anim_t, period) / period;      // 0..1
+    float ph = std::fmod(anim_t, period) / period;
     float raise;
     if (success) raise = 1.0f;
     else if (ph < 0.45f) { const float u = ph / 0.45f; raise = u * u * (3.0f - 2.0f * u); }
     else raise = 1.0f;
-    const float sh_y = cy - 30.0f;
-    for (int s = -1; s <= 1; s += 2) {
-        const float sx = cx + s * 44.0f;
-        // Down pose: elbow below shoulder, hand further down. Raised pose: hand out to the side at shoulder height.
-        const float ex_down = sx + s * 4.0f, ey_down = sh_y + 52.0f;
-        const float hx_down = sx + s * 6.0f, hy_down = sh_y + 100.0f;
-        const float ex_up = sx + s * 48.0f, ey_up = sh_y + 4.0f;
-        const float hx_up = sx + s * 96.0f, hy_up = sh_y + 2.0f;
-        const float ex = ex_down + (ex_up - ex_down) * raise, ey = ey_down + (ey_up - ey_down) * raise;
-        const float hx = hx_down + (hx_up - hx_down) * raise, hy = hy_down + (hy_up - hy_down) * raise;
-        FillDisc(px, sx, sh_y, 15, body);
-        Capsule(px, sx, sh_y, ex, ey, 11, body);
-        FillDisc(px, ex, ey, 10, body);
-        Capsule(px, ex, ey, hx, hy, 9.5f, body);
-        // Glove
-        FillDisc(px, hx, hy, 13, MkCol(30, 34, 44));
-        // Controller: Touch-style ring + handle, drawn over the hand
-        const float ccx = hx + s * 4.0f, ccy = hy - 4.0f;
-        Capsule(px, ccx, ccy + 6, ccx + s * 3.0f, ccy + 30, 7, ctrl_body);
-        Ring(px, ccx, ccy - 8, 15, 5.0f, ctrl_edge);
-        FillDisc(px, ccx, ccy - 8, 12, ctrl_body);
-        FillDisc(px, ccx - s * 3.0f, ccy - 10, 3.5f, MkCol(170, 190, 220));
-        // Trigger on the front face: highlighted, pulses; turns green while held / on success
-        const Col tc = (success || held > 0.0f) ? MkCol(105, 240, 174) : trig;
-        if (!success && held <= 0.0f) Ring(px, ccx + s * 12.0f, ccy + 4.0f, 7.0f + 4.0f * pulse, 2.0f, tc, 0.55f * (1.0f - pulse) + 0.15f);
-        RoundRect(px, ccx + s * 12.0f, ccy + 4.0f, 4.5f, 8.0f, 3.5f, tc);
+    // Shoulder angle from straight down: 0 deg = down, 90 deg = straight forward.
+    const float ang = raise * 1.5707963f;
+    const float ca = std::cos(ang), sa = std::sin(ang);
+
+    const float bx = cx - 48.0f;            // body centre (profile), leaves room for the arms to the right
+    const float sh_x = bx + 2.0f, sh_y = cy - 30.0f;
+    const float upper = 50.0f, fore = 50.0f;
+
+    auto draw_arm = [&](float ox, float oy, Col col, Col glove, bool controller) {
+        const float sx = sh_x + ox, sy = sh_y + oy;
+        const float ex = sx + sa * upper, ey = sy + ca * upper;
+        const float hx = ex + sa * fore, hy = ey + ca * fore;
+        FillDisc(px, sx, sy, 14, col);
+        Capsule(px, sx, sy, ex, ey, 10.5f, col);
+        FillDisc(px, ex, ey, 9.5f, col);
+        Capsule(px, ex, ey, hx, hy, 9.0f, col);
+        FillDisc(px, hx, hy, 12.5f, glove);
+        if (!controller) return;
+        // Controller in profile: handle continues down from the fist (along the forearm's perpendicular,
+        // i.e. downward when the arm is forward), tracking ring at the front, trigger on the front face.
+        // Handle direction: rotate the arm direction by -90 deg so it points down when arm points right.
+        const float hdx = -ca, hdy = sa;   // perpendicular, downward when arm points right (+x)
+        const float gx = hx + hdx * 8.0f, gy = hy + hdy * 8.0f;
+        Capsule(px, gx, gy, gx + hdx * 24.0f, gy + hdy * 24.0f, 6.5f, ctrl_body);
+        const float rx = hx + sa * 12.0f, ry = hy + ca * 12.0f - 6.0f;
+        Ring(px, rx, ry, 13.0f, 4.5f, ctrl_edge);
+        FillDisc(px, rx, ry, 10.0f, ctrl_body);
+        // Trigger: front face of the handle, highlighted and pulsing.
+        const float tx = hx + sa * 13.0f + hdx * 12.0f, ty = hy + ca * 13.0f + hdy * 12.0f;
+        if (!success && held <= 0.0f) Ring(px, tx, ty, 6.0f + 4.0f * pulse, 2.0f, tc, 0.55f * (1.0f - pulse) + 0.15f);
+        FillDisc(px, tx, ty, 5.0f, tc);
+    };
+
+    // Legs (profile: slight stride), boots point right
+    Capsule(px, bx - 4, cy + 62, bx - 10, cy + 134, 12, body_dark);
+    Capsule(px, bx + 6, cy + 62, bx + 10, cy + 134, 12, body);
+    RoundRect(px, bx - 4, cy + 140, 18, 7, 6, suit);
+    RoundRect(px, bx + 17, cy + 140, 18, 7, 6, suit);
+
+    // Far arm behind the torso
+    draw_arm(-7.0f, 2.0f, far_arm, MkCol(24, 28, 36), false);
+
+    // Torso profile with side stripe
+    RoundRect(px, bx, cy + 18, 27, 58, 20, suit);
+    Capsule(px, bx + 4, cy - 20, bx + 4, cy + 56, 3.5f, accent);
+    // Neck, head, visor and chin facing right
+    Capsule(px, bx, cy - 36, bx + 1, cy - 50, 9, body_dark);
+    FillDisc(px, bx + 2, cy - 74, 29, body);
+    RoundRect(px, bx + 15, cy - 77, 15, 8, 6, MkCol(20, 30, 50));   // visor toward the right
+    RoundRect(px, bx + 4, cy - 99, 18, 5, 4, accent);
+    FillDisc(px, bx + 30, cy - 66, 4.0f, body);                      // nose/chin hint
+
+    // Near arm in front of the torso, with the controller
+    draw_arm(0.0f, 0.0f, body, MkCol(30, 34, 44), true);
+
+    // Forward arrow above the outstretched hand
+    if (raise > 0.98f && !success) {
+        const float ax0 = bx + 118.0f, ax1 = bx + 160.0f, ay = sh_y - 44.0f;
+        Capsule(px, ax0, ay, ax1, ay, 2.5f, MkCol(255, 213, 79), 0.9f);
+        Capsule(px, ax1, ay, ax1 - 10.0f, ay - 8.0f, 2.5f, MkCol(255, 213, 79), 0.9f);
+        Capsule(px, ax1, ay, ax1 - 10.0f, ay + 8.0f, 2.5f, MkCol(255, 213, 79), 0.9f);
+    }
+
+    // Small front-view inset (top-left): hands shoulder-width apart, controllers as circles facing the viewer.
+    {
+        const float ix = cx - 104.0f, iy = cy - 104.0f;
+        FillDisc(px, ix, iy, 44.0f, MkCol(12, 20, 34), 0.95f);
+        Ring(px, ix, iy, 44.0f, 2.0f, MkCol(56, 130, 210), 0.8f);
+        FillDisc(px, ix, iy - 22.0f, 9.0f, body);
+        RoundRect(px, ix, iy + 4.0f, 17.0f, 17.0f, 8.0f, suit);
+        for (int s = -1; s <= 1; s += 2) {
+            const float hx = ix + s * 17.0f, hy = iy - 2.0f + (1.0f - raise) * 22.0f;
+            Capsule(px, ix + s * 15.0f, iy - 10.0f, hx, hy, 4.5f, body);
+            FillDisc(px, hx, hy, 8.0f, ctrl_body);
+            Ring(px, hx, hy, 8.0f, 2.0f, ctrl_edge);
+            FillDisc(px, hx, hy, 3.0f, tc);
+        }
     }
 
     if (success) {
-        // Green tick badge, bottom-right of the figure
-        const float bx = cx + 105, by = cy + 105;
-        FillDisc(px, bx, by, 34, MkCol(10, 14, 22));
-        FillDisc(px, bx, by, 30, MkCol(46, 190, 120));
-        Capsule(px, bx - 14, by + 1, bx - 4, by + 12, 4.5f, MkCol(255, 255, 255));
-        Capsule(px, bx - 4, by + 12, bx + 16, by - 11, 4.5f, MkCol(255, 255, 255));
+        const float bxx = cx + 105, by = cy + 105;
+        FillDisc(px, bxx, by, 34, MkCol(10, 14, 22));
+        FillDisc(px, bxx, by, 30, MkCol(46, 190, 120));
+        Capsule(px, bxx - 14, by + 1, bxx - 4, by + 12, 4.5f, MkCol(255, 255, 255));
+        Capsule(px, bxx - 4, by + 12, bxx + 16, by - 11, 4.5f, MkCol(255, 255, 255));
     }
 }
-
 const uint32_t* VrMenu::RenderArmCalibration(const VrConfig& cfg) {
     DrawRect(0, 0, kWidth, kHeight, RGBA(10, 14, 22, 240));
     DrawRectOutline(0, 0, kWidth, kHeight, 4, RGBA(56, 152, 255, 255));
