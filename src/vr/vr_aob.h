@@ -230,6 +230,8 @@ inline ResolvedFeatures VerifyOrResolveOffsets(HMODULE exe_mod, OffsetTable& off
 
     // Key data globals (via RIP-relative instructions in .text)
     vd("aa_cvar_value",            offsets.aa_cvar_value_rva,                0x0018548Eu, 6, 10, "?? ?? ?? 44 89 25 ?? ?? ?? ?? 33 C9 48 89 05 ?? ?? ?? ?? 48 89 1D");
+    vd("profile_engine_ptr",       offsets.profile_engine_ptr_rva,           0x0061CE5Au, 3, 7,  "48 8B 0D ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 48 8B 88 00 08 00 00 48 81 C1 E8 00 00 00 E8 ?? ?? ?? ?? 48 8D 15");
+    vd("graphic_options_apply",    offsets.graphic_options_apply_rva,        0x0061CE5Au, 28, 32, "48 8B 0D ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 48 8B 88 00 08 00 00 48 81 C1 E8 00 00 00 E8 ?? ?? ?? ?? 48 8D 15");
     vd("game_context_ptr",         offsets.game_context_ptr_rva,             0x00D4AB0Fu, 7, 11, "?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 0F 28 F0 E8 ?? ?? ?? ?? F3 0F 5C F8 0F");
     vd("ux_manager_ptr",           offsets.ux_manager_ptr_rva,               0x0097DD54u, 7, 11, "BD 00 00 00 48 8B 05 ?? ?? ?? ?? 48 8B 80 D8 01 00 00 4C 39 78 28 75 43");
     vd("game_engine_ptr",          offsets.game_engine_ptr_rva,              0x00938987u, 7, 11, "C0 01 00 00 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B C8 48 8B D8 4C 8B");

@@ -92,6 +92,8 @@ struct OffsetTable {
     std::uint32_t actor_get_world_matrix_rva;
     std::uint32_t aa_cvar_value_rva;            // s_eAntiAliasingMode (+0x88): 0=Off, 1=FXAA, 2=TAA, 3=FXAA_TAA
     std::uint32_t aa_cvar_update_value_rva;     // CVar<AntiAliasingMode>::UpdateValue (vtable+0x60)
+    std::uint32_t profile_engine_ptr_rva;       // Profile holder global ([+0x78]->[+0x800]+0xE8 = GraphicOptions*)
+    std::uint32_t graphic_options_apply_rva;    // GraphicOptions::Apply (re-applies AA/MotionBlur/Sharpen/Dof/PostProcess)
 };
 
 struct BuildProfile {
@@ -160,6 +162,8 @@ inline constexpr BuildProfile kSteamProfile_20241212 = {
         /* actor_get_world_matrix_rva       */ 0x00666480u,
         /* aa_cvar_value_rva                */ 0x01C4ACE8u,
         /* aa_cvar_update_value_rva         */ 0x0070FF80u,
+        /* profile_engine_ptr_rva           */ 0x01B18DA0u,
+        /* graphic_options_apply_rva        */ 0x0046B370u,
     },
 };
 

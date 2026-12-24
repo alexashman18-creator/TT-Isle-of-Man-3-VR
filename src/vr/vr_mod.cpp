@@ -56,6 +56,7 @@ using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT
 using KtuGetPlayerFn = void*(__fastcall*)(void*, int);
 using ActorGetWorldMatrixFn = const float*(__fastcall*)(void*);
 using AaCvarUpdateValueFn = void(__fastcall*)(void*, std::uint16_t, std::uint8_t);
+using GraphicOptionsApplyFn = void(__fastcall*)(void* graphic_options);
 
 DoUpdateFn g_orig_do_update = nullptr;
 InitFromCameraFn g_orig_init_from_camera = nullptr;
@@ -81,6 +82,7 @@ RenderGBufferFn g_orig_render_gbuffer = nullptr;
 KtuGetPlayerFn g_ktu_get_player = nullptr;
 ActorGetWorldMatrixFn g_actor_get_world_matrix = nullptr;
 AaCvarUpdateValueFn g_aa_cvar_update_value = nullptr;
+GraphicOptionsApplyFn g_graphic_options_apply = nullptr;
 std::uintptr_t g_game_base = 0;
 std::atomic<int> g_trace_present_n{0};
 std::atomic<int> g_trace_drl_n{0};
@@ -296,6 +298,32 @@ bool ApplyGameAntiAliasingValue(int target) {
     return false;
 }
 
+bool ApplyGameGraphicOptions() {
+    if (!g_game_base || !g_offsets.profile_engine_ptr_rva || !g_graphic_options_apply) return false;
+    if (g_game_engine_static) {
+        std::uintptr_t engine = 0;
+        std::uintptr_t renderer = 0;
+        if (!SafeRead(g_game_engine_static, engine) || engine <= 0x10000u ||
+            !SafeRead(engine + 0xB8u, renderer) || renderer <= 0x10000u) {
+            return false;
+        }
+    }
+    std::uintptr_t profile_holder = 0;
+    std::uintptr_t profile_base = 0;
+    std::uintptr_t options_ptr = 0;
+    if (!SafeRead(g_game_base + g_offsets.profile_engine_ptr_rva, profile_holder) || profile_holder <= 0x10000u) return false;
+    if (!SafeRead(profile_holder + 0x78u, profile_base) || profile_base <= 0x10000u) return false;
+    if (!SafeRead(profile_base + 0x800u, options_ptr) || options_ptr <= 0x10000u) return false;
+
+    const std::uintptr_t graphic_options_addr = options_ptr + 0xE8u;
+    std::int32_t profile_aa = -1;
+    if (!SafeRead(graphic_options_addr + 0x18u, profile_aa) || profile_aa < 0 || profile_aa > 3) return false;
+
+    g_graphic_options_apply(reinterpret_cast<void*>(graphic_options_addr));
+    Log::Line("[aa] re-applied game GraphicOptions (profile_aa=%d)", profile_aa);
+    return true;
+}
+
 void TickGameAntiAliasingTransition(bool rendered_3d) {
     if (!g_features.aa_cvar_ok) return;
     if (ResetBusy() || g_detect_loading_active.load() != 0 || g_detect_ux_menu_open.load() || !DualStereoSettled()) {
@@ -323,6 +351,7 @@ void TickGameAntiAliasingTransition(bool rendered_3d) {
     const bool want_post_reset = g_aa_need_post_reset_reapply.load() && (!g_detect_in_race_level.load() || reinit_ready);
     if (!want_level_oneshot && !want_post_reset) return;
 
+    ApplyGameGraphicOptions();
     const int desired = std::clamp(g_desired_game_aa.load(), 0, 3);
     const int bounce = (desired == 0) ? 1 : 0;
     if (ApplyGameAntiAliasingValue(bounce)) {
@@ -2558,6 +2587,7 @@ DWORD WINAPI InitThread(LPVOID) {
     g_ktu_get_player = g_offsets.ktu_get_player_rva ? reinterpret_cast<KtuGetPlayerFn>(base + g_offsets.ktu_get_player_rva) : nullptr;
     g_actor_get_world_matrix = g_offsets.actor_get_world_matrix_rva ? reinterpret_cast<ActorGetWorldMatrixFn>(base + g_offsets.actor_get_world_matrix_rva) : nullptr;
     g_aa_cvar_update_value = g_offsets.aa_cvar_update_value_rva ? reinterpret_cast<AaCvarUpdateValueFn>(base + g_offsets.aa_cvar_update_value_rva) : nullptr;
+    g_graphic_options_apply = g_offsets.graphic_options_apply_rva ? reinterpret_cast<GraphicOptionsApplyFn>(base + g_offsets.graphic_options_apply_rva) : nullptr;
 
     if (MH_Initialize() != MH_OK) {
         Log::Line("[hook] ERROR: MH_Initialize failed");

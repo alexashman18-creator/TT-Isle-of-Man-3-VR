@@ -5,6 +5,7 @@ All notable changes to TT3 VR are listed here.
 ## [Unreleased]
 
 ### Fixed
+- Fixed startup/post-reset blur by re-applying the game's full `GraphicOptions::Apply` pass (AntiAliasing, MotionBlur, SharpenRadiusFactor, SSAO/SSR, and PostProcessManager Dof/ColorGrading/Vignette) alongside the AA state bounce once riding begins.
 - **Blurry image on first load-in until AA is toggled in Settings**: `GameAntiAliasing` now pushes the configured AA mode through the game's own `CVar<AntiAliasingMode>::UpdateValue` setter for both views (with AOB lookup + RVA fallback and a safe raw-write fallback) using a forced 0-to-desired transition once riding starts after post-switch reinit and after any later device reset, so the renderer rebuilds its AA pipeline automatically without fighting changes made in the game's Settings menu.
 
 ## [0.4.0] - 2026-12-24
