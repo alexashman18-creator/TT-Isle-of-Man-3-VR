@@ -9,6 +9,8 @@
 #define XR_NO_PROTOTYPES
 #include "openxr/openxr.h"
 
+#include "vr/vr_finger_pose.h"
+
 namespace tt3_vr {
 
 struct HandsRenderParams {
@@ -37,6 +39,12 @@ struct HandsRenderParams {
     float shoulder_drop = 0.22f;
     float shoulder_back = 0.08f;
     float arm_length_scale = 1.0f;
+
+    // Finger animation inputs per hand ([0] = left, [1] = right)
+    float finger_grip[2] = {0.0f, 0.0f};
+    float finger_trigger[2] = {0.0f, 0.0f};
+    bool thumb_touch[2] = {false, false};
+    bool index_touch[2] = {false, false};
 };
 
 // Feature 3: Renders shaded 3D gloved hands at Touch controller grip poses (or snapped to handlebars)
@@ -62,6 +70,8 @@ private:
     bool BuildHandMesh();
     bool BuildArmMeshes();
     void DrawMesh(ID3D11Buffer* vb, ID3D11Buffer* ib, uint32_t count, const float model[16], const float vp[16]);
+    bool BuildSegmentMesh();
+    void DrawFingers(int hand, const float hand_model[16], const float vp[16]);
 
     ID3D11Device* device_ = nullptr;
     ID3D11DeviceContext* context_ = nullptr;
@@ -82,6 +92,11 @@ private:
     ID3D11Buffer* arm_vb_[2] = {nullptr, nullptr};  // [0] forearm (wrist -> elbow), [1] upper arm (elbow -> shoulder)
     ID3D11Buffer* arm_ib_[2] = {nullptr, nullptr};
     uint32_t arm_index_count_[2] = {0, 0};
+
+    ID3D11Buffer* seg_vb_ = nullptr;   // unit phalanx box: x,y in [-0.5,0.5], z in [0,1]
+    ID3D11Buffer* seg_ib_ = nullptr;
+    uint32_t seg_index_count_ = 0;
+    FingerPose finger_pose_[2]{};
 
     ID3D11Texture2D* depth_tex_ = nullptr;
     ID3D11DepthStencilView* depth_dsv_ = nullptr;

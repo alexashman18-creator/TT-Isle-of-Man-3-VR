@@ -2384,6 +2384,14 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
                 hands_params.left_pose = ctrl.left_grip_pose;
                 hands_params.right_valid = ctrl.right_pose_valid;
                 hands_params.right_pose = ctrl.right_grip_pose;
+                hands_params.finger_grip[0] = ctrl.left_grip;
+                hands_params.finger_grip[1] = ctrl.right_grip;
+                hands_params.finger_trigger[0] = ctrl.left_trigger;
+                hands_params.finger_trigger[1] = ctrl.right_trigger;
+                hands_params.thumb_touch[0] = ctrl.left_thumb_touch;
+                hands_params.thumb_touch[1] = ctrl.right_thumb_touch;
+                hands_params.index_touch[0] = ctrl.left_index_touch;
+                hands_params.index_touch[1] = ctrl.right_index_touch;
                 if (g_input.GetCalibratedBarPose(hands_params.bar_center, hands_params.bar_yaw_q)) {
                     hands_params.has_bar_center = true;
                 } else if (g_has_reference) {

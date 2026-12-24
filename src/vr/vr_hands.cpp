@@ -315,19 +315,7 @@ bool VrHandsRenderer::BuildHandMesh() {
     // Carbon knuckle protector bar
     AppendBox(verts, indices, 0.000f,  0.021f, -0.026f, 0.086f, 0.014f, 0.024f,  8.0f, 0.0f, 0.0f, cr, cg, cb);
 
-    // 4 curled fingers gripping a motorcycle handlebar (index -> pinky)
-    const float fx[4] = {-0.030f, -0.010f, 0.010f, 0.029f};
-    const float fl[4] = { 0.044f,  0.048f, 0.045f, 0.038f};
-    for (int i = 0; i < 4; ++i) {
-        // Proximal phalanx angled forward-down
-        AppendBox(verts, indices, fx[i], -0.004f, -0.050f, 0.016f, 0.017f, fl[i], -42.0f, 0.0f, 0.0f, lr, lg, lb);
-        // Distal curled segment wrapping under grip
-        AppendBox(verts, indices, fx[i], -0.030f, -0.056f, 0.015f, 0.015f, 0.034f, -115.0f, 0.0f, 0.0f, cr, cg, cb);
-    }
-
-    // Thumb wrapped inward around bar (-X side for right hand)
-    AppendBox(verts, indices, -0.048f, -0.008f, -0.008f, 0.020f, 0.020f, 0.042f, -20.0f, 32.0f, 0.0f, lr, lg, lb);
-    AppendBox(verts, indices, -0.054f, -0.022f, -0.036f, 0.018f, 0.018f, 0.032f, -55.0f, 50.0f, 0.0f, cr, cg, cb);
+    // Fingers and thumb are drawn per phalanx each frame by DrawFingers (procedural animation).
 
     D3D11_BUFFER_DESC vbd{};
     vbd.ByteWidth = static_cast<UINT>(verts.size() * sizeof(HandVertex));
@@ -504,7 +492,7 @@ bool VrHandsRenderer::Initialize(ID3D11Device* device, ID3D11DeviceContext* cont
     bsd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
     device_->CreateBlendState(&bsd, &bs_);
 
-    if (!BuildHandMesh()) {
+    if (!BuildHandMesh() || !BuildSegmentMesh()) {
         Shutdown();
         return false;
     }
@@ -544,6 +532,128 @@ bool VrHandsRenderer::EnsureDepthBuffer(uint32_t width, uint32_t height) {
     return true;
 }
 
+bool VrHandsRenderer::BuildSegmentMesh() {
+    std::vector<HandVertex> v;
+    std::vector<uint16_t> idx;
+    // Unit phalanx: centred in x/y, running from the joint (z=0) along +Z to z=1. Slight overlap at
+    // the joint hides gaps when bent. Leather colour; the fingertip segment uses the same mesh.
+    AppendBox(v, idx, 0.0f, 0.0f, 0.5f, 1.0f, 1.0f, 1.08f, 0.0f, 0.0f, 0.0f, 0.15f, 0.16f, 0.19f);
+    D3D11_BUFFER_DESC d{};
+    d.ByteWidth = static_cast<UINT>(v.size() * sizeof(HandVertex));
+    d.Usage = D3D11_USAGE_IMMUTABLE;
+    d.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vi{v.data(), 0, 0};
+    if (FAILED(device_->CreateBuffer(&d, &vi, &seg_vb_))) return false;
+    d.ByteWidth = static_cast<UINT>(idx.size() * sizeof(uint16_t));
+    d.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA ii{idx.data(), 0, 0};
+    if (FAILED(device_->CreateBuffer(&d, &ii, &seg_ib_))) return false;
+    seg_index_count_ = static_cast<uint32_t>(idx.size());
+    return true;
+}
+
+namespace {
+// Column-vector 4x4 multiply, row-major storage (same convention as Mat4Mul / PoseToMat4).
+void MulLocal(const float a[16], const float b[16], float out[16]) {
+    float r[16];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float s = 0.0f;
+            for (int k = 0; k < 4; ++k) s += a[i * 4 + k] * b[k * 4 + j];
+            r[i * 4 + j] = s;
+        }
+    std::memcpy(out, r, sizeof(r));
+}
+void LocalTranslate(float x, float y, float z, float m[16]) {
+    std::memset(m, 0, sizeof(float) * 16);
+    m[0] = m[5] = m[10] = m[15] = 1.0f;
+    m[3] = x; m[7] = y; m[11] = z;
+}
+// Rotation about +X by deg (positive turns -Z toward -Y: fingers curl down into the palm).
+void LocalRotX(float deg, float m[16]) {
+    const float a = deg * 0.0174532925f, c = std::cos(a), s = std::sin(a);
+    std::memset(m, 0, sizeof(float) * 16);
+    m[0] = 1.0f; m[15] = 1.0f;
+    m[5] = c; m[6] = -s;
+    m[9] = s; m[10] = c;
+}
+// Rotation about +Y by deg.
+void LocalRotY(float deg, float m[16]) {
+    const float a = deg * 0.0174532925f, c = std::cos(a), s = std::sin(a);
+    std::memset(m, 0, sizeof(float) * 16);
+    m[5] = 1.0f; m[15] = 1.0f;
+    m[0] = c; m[2] = s;
+    m[8] = -s; m[10] = c;
+}
+void LocalScale(float x, float y, float z, float m[16]) {
+    std::memset(m, 0, sizeof(float) * 16);
+    m[0] = x; m[5] = y; m[10] = z; m[15] = 1.0f;
+}
+}  // namespace
+
+// Draws thumb + 4 fingers, each 3 phalanges, for one hand in that hand's local grip space.
+// The left hand model already mirrors X, so the same right-hand layout is used for both.
+void VrHandsRenderer::DrawFingers(int hand, const float hand_model[16], const float vp[16]) {
+    if (!seg_vb_ || !seg_ib_) return;
+    const FingerPose& fp = finger_pose_[hand];
+
+    struct FingerDef { float x, y, z; float len[3]; float w, h; };
+    // Knuckle positions on the front edge of the palm (index -> pinky), right-hand layout.
+    static const FingerDef kFingers[4] = {
+        {-0.030f, 0.000f, -0.032f, {0.040f, 0.024f, 0.020f}, 0.016f, 0.016f},
+        {-0.010f, 0.002f, -0.034f, {0.044f, 0.027f, 0.021f}, 0.016f, 0.016f},
+        { 0.010f, 0.001f, -0.033f, {0.041f, 0.025f, 0.020f}, 0.015f, 0.015f},
+        { 0.029f, -0.001f, -0.030f, {0.033f, 0.020f, 0.018f}, 0.014f, 0.014f},
+    };
+
+    auto draw_chain = [&](const float base[16], int finger, const float len[3], float w, float h) {
+        float joint[16];
+        std::memcpy(joint, base, sizeof(joint));
+        float ang[3];
+        FingerJointAngles(finger, fp.curl[finger], ang);
+        for (int s = 0; s < 3; ++s) {
+            float rx[16], tmp[16], sc[16], seg[16], model[16];
+            LocalRotX(ang[s], rx);
+            MulLocal(joint, rx, tmp);
+            std::memcpy(joint, tmp, sizeof(joint));
+            const float taper = (s == 2) ? 0.88f : 1.0f;
+            LocalScale(w * taper, h * taper, len[s], sc);
+            MulLocal(joint, sc, seg);
+            MulLocal(hand_model, seg, model);
+            DrawMesh(seg_vb_, seg_ib_, seg_index_count_, model, vp);
+            // Advance to the next joint.
+            float adv[16];
+            LocalTranslate(0.0f, 0.0f, len[s], adv);
+            MulLocal(joint, adv, tmp);
+            std::memcpy(joint, tmp, sizeof(joint));
+        }
+    };
+
+    for (int f = 0; f < 4; ++f) {
+        float base[16];
+        LocalTranslate(kFingers[f].x, kFingers[f].y, kFingers[f].z, base);
+        // Segment mesh runs along +Z; fingers point forward (-Z): rotate 180 deg about Y.
+        float ry[16], b2[16];
+        LocalRotY(180.0f, ry);
+        MulLocal(base, ry, b2);
+        draw_chain(b2, f + 1, kFingers[f].len, kFingers[f].w, kFingers[f].h);
+    }
+
+    // Thumb: base on the inner (-X) side of the palm for the right hand.
+    {
+        const float c = std::clamp(fp.curl[0], 0.0f, 1.0f);
+        float t0[16], ry[16], rx[16], tmp[16], base[16];
+        LocalTranslate(-0.040f, -0.004f, -0.004f, t0);
+        // Lifted: thumb points forward-outward and slightly up. Down: swings inward across the palm.
+        LocalRotY(180.0f + 45.0f - 35.0f * c, ry);   // lifted: outward (-X); down: swings toward the palm
+        LocalRotX(-25.0f + 55.0f * c, rx);           // lifted up / resting down
+        MulLocal(t0, ry, tmp);
+        MulLocal(tmp, rx, base);
+        const float tl[3] = {0.034f, 0.030f, 0.024f};
+        draw_chain(base, 0, tl, 0.019f, 0.019f);
+    }
+}
+
 void VrHandsRenderer::Shutdown() {
     SafeRelease(depth_dsv_);
     SafeRelease(depth_tex_);
@@ -554,6 +664,8 @@ void VrHandsRenderer::Shutdown() {
     SafeRelease(cb_);
     SafeRelease(ib_);
     SafeRelease(vb_);
+    SafeRelease(seg_ib_);
+    SafeRelease(seg_vb_);
     for (int i = 0; i < 2; ++i) {
         SafeRelease(arm_ib_[i]);
         SafeRelease(arm_vb_[i]);
@@ -688,6 +800,24 @@ void VrHandsRenderer::RenderToEye(ID3D11RenderTargetView* eye_rtv,
     BuildXrProjectionD3D11(eye_fov, 0.02f, 10.0f, proj);
     Mat4Mul(proj, view, vp_mat);
 
+    // Finger animation: update the smoothed pose once per frame (the second eye sees dt = 0).
+    {
+        static LARGE_INTEGER s_qpf{};
+        if (s_qpf.QuadPart == 0) QueryPerformanceFrequency(&s_qpf);
+        LARGE_INTEGER qpc{};
+        QueryPerformanceCounter(&qpc);
+        const double now_s = static_cast<double>(qpc.QuadPart) / static_cast<double>(s_qpf.QuadPart);
+        for (int h = 0; h < 2; ++h) {
+            FingerInputs in;
+            in.grip = params.finger_grip[h];
+            in.trigger = params.finger_trigger[h];
+            in.thumb_touch = params.thumb_touch[h];
+            in.index_touch = params.index_touch[h];
+            in.grabbed = params.held_pose_valid && params.held[h];
+            SmoothFingerPose(finger_pose_[h], in, now_s);
+        }
+    }
+
     for (int h = 0; h < 2; ++h) {
         if (!valid[h]) continue;
         float model[16]{}, mvp[16]{};
@@ -709,6 +839,16 @@ void VrHandsRenderer::RenderToEye(ID3D11RenderTargetView* eye_rtv,
         if (params.visible) {
             context_->RSSetState(h == 0 ? rs_left_ : rs_right_);
             context_->DrawIndexed(index_count_, 0, 0);
+            DrawFingers(h, model, vp_mat);
+            static bool s_logged_fingers = false;
+            if (!s_logged_fingers) {
+                s_logged_fingers = true;
+                Log::Line("[hands] Procedural finger animation active (grip/trigger/touch driven, 40 ms smoothing)");
+            }
+            // Restore the palm mesh for the next hand.
+            const UINT stride_p = sizeof(HandVertex), offset_p = 0;
+            context_->IASetVertexBuffers(0, 1, &vb_, &stride_p, &offset_p);
+            context_->IASetIndexBuffer(ib_, DXGI_FORMAT_R16_UINT, 0);
         }
 
         // ---- Detachable arms: two-bone IK from an estimated shoulder to the wrist ----

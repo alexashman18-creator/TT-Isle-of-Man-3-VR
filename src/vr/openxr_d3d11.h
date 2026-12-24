@@ -58,6 +58,12 @@ struct XrControllerState {
     XrPosef left_grip_pose{};
     bool right_pose_valid = false;
     XrPosef right_grip_pose{};
+
+    // Capacitive touch (finger animation for Free-movement hands)
+    bool left_thumb_touch = false;    // X/Y, left stick or left thumbrest touched
+    bool right_thumb_touch = false;   // A/B, right stick or right thumbrest touched
+    bool left_index_touch = false;    // left trigger touched
+    bool right_index_touch = false;   // right trigger touched
 };
 
 class OpenXrD3D11 {
@@ -309,6 +315,10 @@ private:
     XrAction act_right_pose_ = XR_NULL_HANDLE;
     XrAction act_haptic_left_ = XR_NULL_HANDLE;
     XrAction act_haptic_right_ = XR_NULL_HANDLE;
+    XrAction act_left_thumb_touch_ = XR_NULL_HANDLE;
+    XrAction act_right_thumb_touch_ = XR_NULL_HANDLE;
+    XrAction act_left_trigger_touch_ = XR_NULL_HANDLE;
+    XrAction act_right_trigger_touch_ = XR_NULL_HANDLE;
     XrSpace left_hand_space_ = XR_NULL_HANDLE;
     XrSpace right_hand_space_ = XR_NULL_HANDLE;
 

@@ -1105,6 +1105,11 @@ bool OpenXrD3D11::InitActions() {
     ok &= make_act("right_grip_pose", "Right Grip Pose", XR_ACTION_TYPE_POSE_INPUT, act_right_pose_);
     ok &= make_act("haptic_left", "Left Haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, act_haptic_left_);
     ok &= make_act("haptic_right", "Right Haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, act_haptic_right_);
+    // Touch sensors are optional (visual only): failure here never disables controller input.
+    make_act("left_thumb_touch", "Left Thumb Touch", XR_ACTION_TYPE_BOOLEAN_INPUT, act_left_thumb_touch_);
+    make_act("right_thumb_touch", "Right Thumb Touch", XR_ACTION_TYPE_BOOLEAN_INPUT, act_right_thumb_touch_);
+    make_act("left_trigger_touch", "Left Trigger Touch", XR_ACTION_TYPE_BOOLEAN_INPUT, act_left_trigger_touch_);
+    make_act("right_trigger_touch", "Right Trigger Touch", XR_ACTION_TYPE_BOOLEAN_INPUT, act_right_trigger_touch_);
     if (!ok) {
         Log::Line("[openxr] Failed to create one or more Touch controller actions");
         return false;
@@ -1117,7 +1122,7 @@ bool OpenXrD3D11::InitActions() {
     };
 
     const XrPath oculus_profile = to_path("/interaction_profiles/oculus/touch_controller");
-    const XrActionSuggestedBinding bindings[] = {
+    std::vector<XrActionSuggestedBinding> bindings = {
         {act_left_stick_, to_path("/user/hand/left/input/thumbstick")},
         {act_right_stick_, to_path("/user/hand/right/input/thumbstick")},
         {act_left_trigger_, to_path("/user/hand/left/input/trigger/value")},
@@ -1136,12 +1141,32 @@ bool OpenXrD3D11::InitActions() {
         {act_haptic_left_, to_path("/user/hand/left/output/haptic")},
         {act_haptic_right_, to_path("/user/hand/right/output/haptic")},
     };
+    const size_t base_binding_count = bindings.size();
+    auto add_touch = [&](XrAction a, const char* path) { if (a != XR_NULL_HANDLE) bindings.push_back({a, to_path(path)}); };
+    add_touch(act_left_thumb_touch_, "/user/hand/left/input/x/touch");
+    add_touch(act_left_thumb_touch_, "/user/hand/left/input/y/touch");
+    add_touch(act_left_thumb_touch_, "/user/hand/left/input/thumbstick/touch");
+    add_touch(act_left_thumb_touch_, "/user/hand/left/input/thumbrest/touch");
+    add_touch(act_right_thumb_touch_, "/user/hand/right/input/a/touch");
+    add_touch(act_right_thumb_touch_, "/user/hand/right/input/b/touch");
+    add_touch(act_right_thumb_touch_, "/user/hand/right/input/thumbstick/touch");
+    add_touch(act_right_thumb_touch_, "/user/hand/right/input/thumbrest/touch");
+    add_touch(act_left_trigger_touch_, "/user/hand/left/input/trigger/touch");
+    add_touch(act_right_trigger_touch_, "/user/hand/right/input/trigger/touch");
 
     XrInteractionProfileSuggestedBinding suggested{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
     suggested.interactionProfile = oculus_profile;
-    suggested.countSuggestedBindings = static_cast<uint32_t>(sizeof(bindings) / sizeof(bindings[0]));
-    suggested.suggestedBindings = bindings;
-    const XrResult sr = pfn_suggest_bindings_(instance_, &suggested);
+    suggested.countSuggestedBindings = static_cast<uint32_t>(bindings.size());
+    suggested.suggestedBindings = bindings.data();
+    XrResult sr = pfn_suggest_bindings_(instance_, &suggested);
+    if (XR_FAILED(sr) && bindings.size() > base_binding_count) {
+        Log::Line("[openxr] Touch-sensor bindings rejected (res=%d); retrying without them", static_cast<int>(sr));
+        suggested.countSuggestedBindings = static_cast<uint32_t>(base_binding_count);
+        sr = pfn_suggest_bindings_(instance_, &suggested);
+    } else if (XR_SUCCEEDED(sr)) {
+        Log::Line("[openxr] Touch-sensor bindings added for finger animation (%u bindings)",
+                  static_cast<unsigned>(bindings.size() - base_binding_count));
+    }
     if (XR_FAILED(sr)) {
         Log::Line("[openxr] xrSuggestInteractionProfileBindings(oculus/touch_controller) failed res=%d", static_cast<int>(sr));
     }
@@ -1228,6 +1253,10 @@ void OpenXrD3D11::SyncActions(XrTime predicted_display_time) {
     read_bool(act_btn_menu_, st.btn_menu);
     read_bool(act_l3_, st.left_stick_click);
     read_bool(act_r3_, st.right_stick_click);
+    if (act_left_thumb_touch_ != XR_NULL_HANDLE) read_bool(act_left_thumb_touch_, st.left_thumb_touch);
+    if (act_right_thumb_touch_ != XR_NULL_HANDLE) read_bool(act_right_thumb_touch_, st.right_thumb_touch);
+    if (act_left_trigger_touch_ != XR_NULL_HANDLE) read_bool(act_left_trigger_touch_, st.left_index_touch);
+    if (act_right_trigger_touch_ != XR_NULL_HANDLE) read_bool(act_right_trigger_touch_, st.right_index_touch);
 
     if (pfn_locate_space_ && predicted_display_time > 0) {
         constexpr XrSpaceLocationFlags kValidPose =
