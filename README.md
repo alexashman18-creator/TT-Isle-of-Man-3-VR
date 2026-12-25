@@ -2,12 +2,12 @@
 
 **For TT Isle of Man: Ride on the Edge 3 (TT3) on Steam.** TT3 VR (`TT3VR.asi`) is an open-source, native DirectX 11 + OpenXR VR mod for **TT Isle of Man: Ride on the Edge 3** (Steam app 1924170). The game runs on KT Racing's own engine, so general-purpose injectors such as UEVR do not apply. The mod renders the game in stereo 3D with full 6DOF head tracking, adds Quest 3 Touch controller support with rumble, and switches between a flat "cinema" screen for menus and stereo VR for riding on its own.
 
-> **Beta (v0.4.5).** Expect rough edges. Please report problems with your `TT3VR.log` attached (it sits next to `TT3.exe`).
+> **Beta (v0.4.6).** Expect rough edges. Please report problems with your `TT3VR.log` attached (it sits next to `TT3.exe`).
 
 ## Features
 
 - **Native stereo VR**: per-eye asymmetric OpenXR projection, 6DOF head rotation and position, and a helmet shell that moves with your head so it doesn't clip into view.
-- **Recommended target**: **72 Hz in Virtual Desktop** — locks 72 FPS at 100% native resolution (`RenderScale=1.00`, `Foveated=off`, `StereoMode=dual`, Helmet View recommended).
+- **Recommended target**: **72 Hz in Virtual Desktop** — locks 72 FPS at 100% native resolution (`RenderScale=1.00`, `StereoMode=dual`, Helmet View recommended).
 - **Two arm modes**: **Static** (default: game hands on handlebars, pure gamepad) or **Free movement** (1:1 Touch controller hands & IK arms, grab the bars to steer).
 - **L3 quick controls**: Short-click L3 cycles camera view; hold L3 opens the in-game Map; L3+R3 opens the VR menu.
 - **Same-frame stereo**: both eyes are drawn every frame (`StereoMode=dual`), so there's no alternating-eye ghosting. An alternate-frame fallback (`afr`) is available.
@@ -144,11 +144,14 @@ Hotkeys can be changed in `TT3VR.ini` (`MenuToggleKeyVK`, `RecenterKeyVK`, `Trac
 
 **Mod (`TT3VR.ini` or launcher presets):**
 
-| Preset | RenderScale | Sharpen | FXAA | StereoMode | Foveated |
-| --- | --- | --- | --- | --- | --- |
-| Performance | 0.85 | 0.40 | 0 | dual | off |
-| Balanced (default) | 1.00 | 0.25 | 0 (game FXAA) | dual | off |
-| Ultra Sharp | 1.25 | 0.55 | 0 | dual | off |
+| Preset | RenderScale | Sharpen | FXAA | StereoMode |
+| --- | --- | --- | --- | --- |
+| Performance | 0.85 | 0.40 | 0 | dual |
+| Balanced (default) | 1.00 | 0.25 | 0 (game FXAA) | dual |
+| Ultra Sharp | 1.25 | 0.55 | 0 | dual |
+| Performance 0.95 (launcher button) | 0.95 | unchanged | unchanged | unchanged |
+
+Presets change only the settings listed in their row. **Performance 0.95** changes only `RenderScale`.
 
 Other useful keys:
 - `IPDScale`: stereo depth (1.0 = natural, default `2.00`)
@@ -156,6 +159,9 @@ Other useful keys:
 - `SeatOffsetForward` / `SeatOffsetUp` / `SeatOffsetRight`: metres (default forward `-0.06`, 6 cm back from the windscreen)
 - `TargetRefreshHz`: default `72` (matches 72 Hz in Virtual Desktop for locked 72 FPS at `RenderScale=1.00`)
 - `[Steering] HandlebarMode`, `LeanToTurn`: off by default. Turn them on in the VR menu, hold a neutral riding pose and choose **Recenter & Calibrate**
+- Switching **ARMS** to In-Game Tracked turns Lean-to-Turn and Handlebar steering on, and switching back turns them off, **only while you have not changed that setting yourself**. Once you change Lean-to-Turn or Handlebar steering by hand (VR menu or launcher), your choice is kept and `LeanToTurnManual=1` / `HandlebarModeManual=1` is saved
+- `GameAaBounce`: `0` (default) reapplies the game AA directly. Set `1` to use the older method that switches AA off and back on, if the image looks blurry at startup
+- Every key in `TT3VR.ini` has a description on the line above it
 
 **Recommended: Virtual Desktop codec H.264+ (400–500 Mbps).**
 
@@ -203,7 +209,7 @@ cmake -S . -B build-mingw -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw64.cmake -DCMAKE
 cmake --build build-mingw
 
 # launcher + installer + portable zip (needs mingw-w64, cmake, ninja, nsis, zip, python3)
-scripts/build-release.sh 0.4.5
+scripts/build-release.sh 0.4.6
 ```
 The launcher is in `launcher/` (native Win32 C++). The NSIS script is in `installer/`. GitHub Actions builds everything on Ubuntu and attaches the files to a release when a `v*` tag is pushed.
 

@@ -17,13 +17,13 @@
 #include <cwchar>
 #include <algorithm>
 
-#define TT3VR_VERSION L"0.4.5"
+#define TT3VR_VERSION L"0.4.6"
 static const wchar_t* kAppId = L"1924170";
 
 enum {
     IDC_PATH = 100, IDC_BROWSE, IDC_REDETECT, IDC_STATUS, IDC_RUNTIME,
     IDC_INSTALL, IDC_UNINSTALL, IDC_LAUNCH, IDC_OPENFOLDER,
-    IDC_PRESET_PERF, IDC_PRESET_BAL, IDC_PRESET_ULTRA,
+    IDC_PRESET_PERF, IDC_PRESET_BAL, IDC_PRESET_ULTRA, IDC_PRESET_PERF095,
     IDC_IPD, IDC_FOV, IDC_SEAT, IDC_SCALE, IDC_SHARP, IDC_HANDLEBAR, IDC_LEAN, IDC_OVERRIDE,
     IDC_LOAD, IDC_SAVE, IDC_PREFLIGHT, IDC_FIX_CONFIG, IDC_LOG
 };
@@ -93,6 +93,7 @@ static bool RegReadString(HKEY root, const wchar_t* sub, const wchar_t* name, RE
 }
 
 // ---------------------------------------------------------------- game detection
+static std::wstring GameConfigPath();
 static bool IsGameDir(const std::wstring& d) { return !d.empty() && Exists(Join(d, L"TT3.exe")); }
 
 // Extract quoted strings from a VDF line.
@@ -235,7 +236,7 @@ static void RefreshStatus() {
     std::wstring r = RuntimeInfo(ok);
     SetDlgItemTextW(g_main, IDC_RUNTIME, r.c_str());
     BOOL can = IsGameDir(g_gameDir);
-    for (int id : { IDC_INSTALL, IDC_UNINSTALL, IDC_PRESET_PERF, IDC_PRESET_BAL, IDC_PRESET_ULTRA, IDC_LOAD, IDC_SAVE, IDC_OPENFOLDER })
+    for (int id : { IDC_INSTALL, IDC_UNINSTALL, IDC_PRESET_PERF, IDC_PRESET_BAL, IDC_PRESET_ULTRA, IDC_PRESET_PERF095, IDC_LOAD, IDC_SAVE, IDC_OPENFOLDER })
         EnableWindow(GetDlgItem(g_main, id), can);
 }
 
@@ -266,7 +267,7 @@ static void LoadSettingsToUi() {
     SetDlgItemTextW(g_main, IDC_FOV, FmtF(IniGetF(L"VR", L"FovMultiplier", 0.98)).c_str());
     SetDlgItemTextW(g_main, IDC_SEAT, FmtF(IniGetF(L"VR", L"SeatOffsetForward", -0.06)).c_str());
     SetDlgItemTextW(g_main, IDC_SCALE, FmtF(IniGetF(L"VR", L"RenderScale", 1.0)).c_str());
-    SetDlgItemTextW(g_main, IDC_SHARP, FmtF(IniGetF(L"VR", L"Sharpen", 0.45)).c_str());
+    SetDlgItemTextW(g_main, IDC_SHARP, FmtF(IniGetF(L"VR", L"Sharpen", 0.25)).c_str());
     SendDlgItemMessageW(g_main, IDC_HANDLEBAR, BM_SETCHECK, IniGetI(L"Steering", L"HandlebarMode", 0) ? BST_CHECKED : BST_UNCHECKED, 0);
     SendDlgItemMessageW(g_main, IDC_LEAN, BM_SETCHECK, IniGetI(L"Steering", L"LeanToTurn", 0) ? BST_CHECKED : BST_UNCHECKED, 0);
     SendDlgItemMessageW(g_main, IDC_OVERRIDE, BM_SETCHECK, IniGetI(L"Controller", L"OverrideRealPad", 0) ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -288,9 +289,16 @@ static void SaveSettingsFromUi() {
     IniSet(L"VR", L"FovMultiplier", FmtF(UiF(IDC_FOV, 0.98, 0.65, 1.35)));
     IniSet(L"VR", L"SeatOffsetForward", FmtF(UiF(IDC_SEAT, -0.06, -0.60, 0.60)));
     IniSet(L"VR", L"RenderScale", FmtF(UiF(IDC_SCALE, 1.0, 0.5, 1.5)));
-    IniSet(L"VR", L"Sharpen", FmtF(UiF(IDC_SHARP, 0.45, 0.0, 1.0)));
-    IniSet(L"Steering", L"HandlebarMode", Checked(IDC_HANDLEBAR) ? L"1" : L"0");
-    IniSet(L"Steering", L"LeanToTurn", Checked(IDC_LEAN) ? L"1" : L"0");
+    IniSet(L"VR", L"Sharpen", FmtF(UiF(IDC_SHARP, 0.25, 0.0, 1.0)));
+    // A hand change in the launcher marks the setting as manual, so the ARMS switch stops following it.
+    const int oldBar = IniGetI(L"Steering", L"HandlebarMode", 0) ? 1 : 0;
+    const int oldLean = IniGetI(L"Steering", L"LeanToTurn", 0) ? 1 : 0;
+    const int newBar = Checked(IDC_HANDLEBAR) ? 1 : 0;
+    const int newLean = Checked(IDC_LEAN) ? 1 : 0;
+    IniSet(L"Steering", L"HandlebarMode", newBar ? L"1" : L"0");
+    IniSet(L"Steering", L"LeanToTurn", newLean ? L"1" : L"0");
+    if (newBar != oldBar) IniSet(L"Steering", L"HandlebarModeManual", L"1");
+    if (newLean != oldLean) IniSet(L"Steering", L"LeanToTurnManual", L"1");
     IniSet(L"Controller", L"OverrideRealPad", Checked(IDC_OVERRIDE) ? L"1" : L"0");
     Log(L"Settings saved to " + IniPath());
     LoadSettingsToUi();
@@ -301,15 +309,12 @@ static void ApplyPreset(const Preset& p) {
     if (!IsGameDir(g_gameDir)) return;
     if (GameRunning()) { MessageBoxW(g_main, L"Close TT3 before changing settings.", L"TT3VR", MB_ICONWARNING); return; }
     EnsureIni();
+    // Presets change only the keys they list: RenderScale, FXAA, Sharpen, StereoMode.
     IniSet(L"VR", L"RenderScale", p.scale);
     IniSet(L"VR", L"FXAA", p.fxaa);
     IniSet(L"VR", L"Sharpen", p.sharpen);
     IniSet(L"VR", L"StereoMode", p.stereo);
-    IniSet(L"VR", L"ForceVrResolution", L"1");
-    IniSet(L"VR", L"GameAntiAliasing", L"FXAA");
-    IniSet(L"VR", L"TargetRefreshHz", L"72");
-    IniSet(L"Foveated", L"Foveated", p.foveated);
-    IniSet(L"Foveated", L"AutoQuality", L"0");
+    (void)p.foveated;
     Log(std::wstring(L"Preset applied: ") + p.name + L" (RenderScale=" + p.scale + L", FXAA=" + p.fxaa + L", Sharpen=" + p.sharpen + L", StereoMode=" + p.stereo + L", Foveated=" + p.foveated + L")");
     LoadSettingsToUi();
 }
@@ -353,7 +358,7 @@ static void DoInstall() {
     }
     if (Exists(IniPath())) Log(L"Kept existing TT3VR.ini (your settings are preserved).");
     else { EnsureIni(); Log(L"Wrote default TT3VR.ini"); }
-    WriteAllText(marker, std::string("TT3VR ") + "0.4.5" + "\r\nversion.dll.tt3vr-bak = backup of a pre-existing version.dll (restored on uninstall)\r\n");
+    WriteAllText(marker, std::string("TT3VR ") + "0.4.6" + "\r\nversion.dll.tt3vr-bak = backup of a pre-existing version.dll (restored on uninstall)\r\n");
     (void)ours;
     Log(std::wstring(update ? L"Updated" : L"Installed") + L" TT3VR " TT3VR_VERSION L" in " + g_gameDir);
     RefreshStatus();
@@ -380,6 +385,17 @@ static void DoUninstall() {
     }
     DeleteFileW(MarkerPath().c_str());
     if (r == IDYES) { DeleteFileW(IniPath().c_str()); Log(L"Deleted TT3VR.ini"); }
+    {
+        std::wstring cfgPath = GameConfigPath();
+        std::wstring cfgBak = cfgPath + L".tt3vr-bak";
+        if (!cfgPath.empty() && Exists(cfgBak)) {
+            int rr = MessageBoxW(g_main, L"Restore the game's Config.json from the backup made before TT3VR changed it?", L"Uninstall TT3VR", MB_YESNO | MB_ICONQUESTION);
+            if (rr == IDYES && CopyFileW(cfgBak.c_str(), cfgPath.c_str(), FALSE)) {
+                DeleteFileW(cfgBak.c_str());
+                Log(L"Restored Config.json from Config.json.tt3vr-bak");
+            }
+        }
+    }
     Log(L"Uninstalled TT3VR from " + g_gameDir);
     RefreshStatus();
 }
@@ -450,6 +466,18 @@ static bool JsonReplaceKey(std::string& json, const char* key, const char* new_r
     return true;
 }
 
+
+// Config.json AntiAliasing value that matches TT3VR.ini GameAntiAliasing.
+static std::string WantedConfigAa() {
+    wchar_t gaaBuf[32]{};
+    GetPrivateProfileStringW(L"VR", L"GameAntiAliasing", L"FXAA", gaaBuf, 32, IniPath().c_str());
+    std::wstring gaa = Lower(gaaBuf);
+    if (gaa == L"off" || gaa == L"0") return "\"Off\"";
+    if (gaa == L"taa" || gaa == L"2") return "\"TAA\"";
+    if (gaa == L"fxaa_taa" || gaa == L"fxaa+taa" || gaa == L"3") return "\"FXAA_TAA\"";
+    return "\"FXAA\"";
+}
+
 static void CheckGameConfig(bool log_issues = false) {
     std::wstring path = GameConfigPath();
     if (path.empty() || !Exists(path)) {
@@ -460,7 +488,8 @@ static void CheckGameConfig(bool log_issues = false) {
     std::string json; if (!ReadAllText(path, json)) return;
     std::vector<std::wstring> issues;
     std::string v;
-    if (JsonFindValue(json, "AntiAliasing", v) && v != "\"FXAA\"") issues.push_back(L"AntiAliasing!=" + std::wstring(L"FXAA"));
+    const std::string wantAaCheck = WantedConfigAa();
+    if (JsonFindValue(json, "AntiAliasing", v) && v != wantAaCheck) issues.push_back(L"AntiAliasing differs from GameAntiAliasing in TT3VR.ini");
     if (JsonFindValue(json, "DynamicResolution", v) && v != "false") issues.push_back(L"DynamicResolution=true");
     if (JsonFindValue(json, "VSynch", v) && v != "0") issues.push_back(L"VSynch!=0");
     if (JsonFindValue(json, "WindowStyle", v) && v != "2") issues.push_back(L"WindowStyle!=Borderless");
@@ -486,13 +515,15 @@ static void FixGameConfig() {
     std::wstring path = GameConfigPath();
     if (path.empty() || !Exists(path)) return;
     std::wstring bak = path + L".tt3vr-bak";
-    if (!CopyFileW(path.c_str(), bak.c_str(), FALSE)) {
+    // Back up only once, so the first (pre-mod) Config.json is kept for restore on uninstall.
+    if (!CopyFileW(path.c_str(), bak.c_str(), TRUE) && GetLastError() != ERROR_FILE_EXISTS) {
         MessageBoxW(g_main, L"Could not back up Config.json before editing.", L"TT3VR", MB_ICONERROR);
         return;
     }
     std::string json; if (!ReadAllText(path, json)) return;
     int changed = 0;
-    if (JsonReplaceKey(json, "AntiAliasing", "\"FXAA\"")) ++changed;
+    const std::string wantAa = WantedConfigAa();
+    if (JsonReplaceKey(json, "AntiAliasing", wantAa.c_str())) ++changed;
     if (JsonReplaceKey(json, "DynamicResolution", "false")) ++changed;
     if (JsonReplaceKey(json, "VSynch", "0")) ++changed;
     if (JsonReplaceKey(json, "WindowStyle", "2")) ++changed;
@@ -533,7 +564,8 @@ static void BuildUi() {
     Mk(L"BUTTON", L"Performance", BS_PUSHBUTTON, 24, 188, 150, 28, IDC_PRESET_PERF);
     Mk(L"BUTTON", L"Balanced", BS_PUSHBUTTON, 184, 188, 150, 28, IDC_PRESET_BAL);
     Mk(L"BUTTON", L"Ultra Sharp", BS_PUSHBUTTON, 344, 188, 150, 28, IDC_PRESET_ULTRA);
-    Mk(L"STATIC", L"Perf 0.85x | Balanced 1.00x | Ultra 1.25x (foveation off)", 0, 504, 194, 256, 20, -1);
+    Mk(L"BUTTON", L"Performance 0.95", BS_PUSHBUTTON, 504, 188, 130, 28, IDC_PRESET_PERF095);
+    Mk(L"STATIC", L"0.95x scale only", 0, 640, 194, 120, 20, -1);
 
     Mk(L"BUTTON", L"Common VR settings", BS_GROUPBOX, 12, 234, 754, 150, -1);
     struct { const wchar_t* label; int id; int col; int row; } f[] = {
@@ -584,6 +616,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case IDC_PRESET_PERF:  ApplyPreset({ L"Performance", L"0.85", L"0", L"0.40", L"dual", L"off" }); break;
         case IDC_PRESET_BAL:   ApplyPreset({ L"Balanced", L"1.00", L"0", L"0.25", L"dual", L"off" }); break;
         case IDC_PRESET_ULTRA: ApplyPreset({ L"Ultra Sharp", L"1.25", L"0", L"0.55", L"dual", L"off" }); break;
+        case IDC_PRESET_PERF095:
+            if (IsGameDir(g_gameDir) && !GameRunning()) { EnsureIni(); IniSet(L"VR", L"RenderScale", L"0.95"); Log(L"Performance 0.95 applied: RenderScale=0.95 (no other setting changed)"); LoadSettingsToUi(); }
+            else if (GameRunning()) MessageBoxW(g_main, L"Close TT3 before changing settings.", L"TT3VR", MB_ICONWARNING);
+            break;
         case IDC_LOAD: LoadSettingsToUi(); Log(L"Settings reloaded from TT3VR.ini"); break;
         case IDC_SAVE: SaveSettingsFromUi(); break;
         case IDC_FIX_CONFIG: FixGameConfig(); break;
@@ -649,7 +685,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmd, int show) {
             if (okAll) okAll = CopyFileW(Join(g_payloadDir, L"TT3VR.asi").c_str(), Join(g_gameDir, L"TT3VR.asi").c_str(), FALSE);
             if (okAll) okAll = CopyFileW(Join(g_payloadDir, L"openxr_loader.dll").c_str(), Join(g_gameDir, L"openxr_loader.dll").c_str(), FALSE);
             if (okAll && !Exists(IniPath())) EnsureIni();
-            if (okAll) WriteAllText(MarkerPath(), "TT3VR 0.4.5\r\n");
+            if (okAll) WriteAllText(MarkerPath(), "TT3VR 0.4.6\r\n");
             rc = okAll ? 0 : 3;
         } else if (action == L"uninstall") {
             DeleteFileW(Join(g_gameDir, L"TT3VR.asi").c_str());
@@ -662,10 +698,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmd, int show) {
         }
         if (rc == 0 && cl.find(L"--preset=") != std::wstring::npos) {
             EnsureIni();
-            if (cl.find(L"--preset=performance") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"0.85"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.40"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
-            else if (cl.find(L"--preset=balanced") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.00"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.25"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
-            else if (cl.find(L"--preset=ultra") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.25"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"GameAntiAliasing", L"FXAA"); IniSet(L"VR", L"Sharpen", L"0.55"); IniSet(L"VR", L"StereoMode", L"dual"); IniSet(L"VR", L"TargetRefreshHz", L"72"); IniSet(L"Foveated", L"Foveated", L"off"); IniSet(L"Foveated", L"AutoQuality", L"0"); }
-            IniSet(L"VR", L"ForceVrResolution", L"1");
+            if (cl.find(L"--preset=performance") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"0.85"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.40"); IniSet(L"VR", L"StereoMode", L"dual"); }
+            else if (cl.find(L"--preset=balanced") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.00"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.25"); IniSet(L"VR", L"StereoMode", L"dual"); }
+            else if (cl.find(L"--preset=ultra") != std::wstring::npos) { IniSet(L"VR", L"RenderScale", L"1.25"); IniSet(L"VR", L"FXAA", L"0"); IniSet(L"VR", L"Sharpen", L"0.55"); IniSet(L"VR", L"StereoMode", L"dual"); }
         }
         if (cl.find(L"--detect") != std::wstring::npos) {
             bool ok; std::wstring rt = RuntimeInfo(ok);

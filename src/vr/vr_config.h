@@ -7,7 +7,6 @@ namespace tt3_vr {
 
 struct VrConfig {
     bool enabled = true;
-    int render_mode = 0;            // legacy (0 = AFR)
     int stereo_mode = 1;            // 0 = AFR (alternate-frame), 1 = Dual (same-frame stereo)
     bool auto_switch_vr = true;     // Start in 2D Cinema Quad; auto-enter Stereo VR when riding
     float world_scale = 0.40f;       // Overall head tracking translation scale
@@ -36,7 +35,8 @@ struct VrConfig {
     int render_height = 0;
     bool fxaa_enabled = false;           // Extra post-FXAA pass in VR blit (off by default when GameAntiAliasing=FXAA)
     float sharpen_strength = 0.25f;
-    int game_anti_aliasing = 1;          // Game s_eAntiAliasingMode: 0=Off, 1=FXAA, 2=TAA, 3=FXAA_TAA
+    int game_anti_aliasing = 1;
+    bool game_aa_bounce = false;             // 1 = old AA reapply that switches AA off and back on          // Game s_eAntiAliasingMode: 0=Off, 1=FXAA, 2=TAA, 3=FXAA_TAA
 
     // Hotkeys
     int recenter_key_vk = 0x79;          // VK_F10
@@ -70,6 +70,7 @@ struct VrConfig {
 
     // [Steering] Optional immersive steering modes (default OFF)
     bool lean_to_turn_enabled = false;
+    bool lean_to_turn_manual = false;    // 1 once the user set LeanToTurn by hand; ARMS switch then leaves it alone
     float lean_deadzone_deg = 1.5f;
     float lean_sensitivity = 1.0f;       // Multiplier on lean output (1.0 = LeanRangeDeg gives full steer)
     float lean_range_deg = 18.0f;        // Head roll (deg from calibrated neutral) for full lean steer
@@ -78,6 +79,7 @@ struct VrConfig {
     float lean_smoothing = 0.03f;        // Time constant (s) of the lean output filter; 0 = raw
 
     bool handlebar_mode_enabled = false;
+    bool handlebar_mode_manual = false;  // 1 once the user set HandlebarMode by hand; ARMS switch then leaves it alone
     float handlebar_deadzone_deg = 0.6f; // Smaller deadzone for precise center feel
     float handlebar_range_deg = 18.0f;   // Degrees of handlebar roll for full lock
     float handlebar_curve = 1.15f;       // 1.0 = linear, >1.0 = gentle expo (small turns stay responsive)
@@ -87,10 +89,7 @@ struct VrConfig {
     bool steering_override_stick = false; // 0 = blend with left stick; 1 = override when active
 
     // [Foveated] NVIDIA Variable Rate Shading (NVAPI D3D11 VRS)
-    int foveated_mode = 0;               // 0=off, 1=low, 2=medium, 3=high
-    float foveated_inner_radius = 0.0f;  // 0.0 = preset default; else 0.15..0.75
     bool auto_quality = false;            // Dynamically lowers/recovers RenderScale between rides to hold target Hz (never uses VRS)
-    bool motion_foveation = false;        // Tightens outer VRS ring slightly at high bike speed
     int target_refresh_hz = 72;           // 0 = Auto (runtime Hz), or 72 / 80 / 90 / 120
     int camera_smoothing = 0;            // 0=Off, 1=Low, 2=Med (default), 3=High (pitch/roll jitter damper)
     bool bike_smoothing = true;          // 1 = lock VR camera 1:1 to bike mesh + smooth jitter; 0 = 37d36b4 behaviour

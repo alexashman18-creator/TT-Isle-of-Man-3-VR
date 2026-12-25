@@ -162,7 +162,7 @@ constexpr MenuEntry kMainEntries[] = {
     {ITEM_MAIN_QUALITY,     "QUALITY PRESET",       "72Hz Sweet Spot (1.00) | 90Hz Balanced (0.90) | 90Hz Perf (0.85)", false},
     {ITEM_MAIN_BIKE_SMOOTH, "BIKE SMOOTHING",       "Locks camera 1:1 to bike frame (Off = original camera)", false},
     {ITEM_MAIN_CAM_SMOOTH,  "CAMERA SMOOTHING",     "Smooths pitch/roll jitter while keeping real lean", false},
-    {ITEM_MAIN_ARMS,           "ARMS",           "Tracked also turns on Lean/Handlebar steering; back to on-bars turns both off", false},
+    {ITEM_MAIN_ARMS,           "ARMS",           "Tracked turns on Lean/Handlebar steering unless you set them yourself", false},
     {ITEM_MAIN_TWIST_THROTTLE, "TWIST THROTTLE", "Optional: twist right wrist back on bar to accelerate (In-Game Tracked only)", false},
     {ITEM_MAIN_CALIB_ARMS,     "CALIBRATE ARMS", "Measure arm length & shoulder width for In-Game Tracked arms", false},
     {ITEM_MAIN_WORLD_SCALE, "WORLD SCALE",          "Adjust overall cockpit and world scale (first-person)", false},
@@ -182,7 +182,7 @@ constexpr MenuEntry kAdvEntries[] = {
     {ITEM_AUTO_SWITCH,          "AUTO CINEMA/VR",           "Switch to flat 2D screen in menus and map automatically", false},
     {ITEM_FPS_OVERLAY,          "FPS / FRAMETIME HUD",      "Show compact corner FPS, CPU ms and GPU ms readout in headset", false},
     {ITEM_ADV_HDR_VIEW,         "-- VIEW & SEAT --",        "", true},
-    {ITEM_IPD_SCALE,            "IPD DEPTH SCALE",          "First-person 3D depth multiplier (third-person uses natural 1.0x)", false},
+    {ITEM_IPD_SCALE,            "IPD DEPTH SCALE",          "First-person 3D depth multiplier (third-person uses 0.65x)", false},
     {ITEM_FOV_MUL,              "FOV MULTIPLIER",           "Fine-tune VR field of view", false},
     {ITEM_SEAT_FWD,             "SEAT FORWARD (M)",         "Move rider camera forward or back (first-person)", false},
     {ITEM_SEAT_UP,              "SEAT HEIGHT (M)",          "Move rider camera up or down (first-person)", false},
@@ -195,8 +195,8 @@ constexpr MenuEntry kAdvEntries[] = {
     {ITEM_GRAB_BARS,            "GRAB HANDLEBARS",          "Squeeze grip near the 3D handlebars to snap hands onto them (In-Game Tracked)", false},
     {ITEM_GRAB_GRIP_MODE,       "GRAB GRIP MODE",           "Hold grip or toggle grip on/off to stay on the handlebars", false},
     {ITEM_GRAB_RADIUS,          "GRAB RADIUS (M)",          "Distance from handlebar grip within which grip snaps onto bars", false},
-    {ITEM_LEAN_TURN,            "LEAN-TO-TURN",             "Steer by leaning your head into corners (auto-set when switching ARMS)", false},
-    {ITEM_HANDLEBAR,            "VIRTUAL BAR STEER",        "Steer by turning the Touch controllers like bars (auto-set when switching ARMS)", false},
+    {ITEM_LEAN_TURN,            "LEAN-TO-TURN",             "Steer by leaning your head. Follows ARMS until you change this yourself", false},
+    {ITEM_HANDLEBAR,            "VIRTUAL BAR STEER",        "Steer by turning controllers like bars. Follows ARMS until you change this yourself", false},
     {ITEM_OVERRIDE_PAD,         "REPLACE REAL GAMEPAD",     "Hide physical Xbox pad while Touch controllers are active", false},
     {ITEM_ADV_HDR_HAPTICS,      "-- HAPTICS --",            "", true},
     {ITEM_HAPTICS,              "OVERALL HAPTICS",          "Master strength for Quest 3 controller rumble", false},
@@ -249,11 +249,7 @@ int DetectQualityPreset(const VrConfig& cfg) {
 }
 
 void ApplyQualityPreset(VrConfig& cfg, int preset) {
-    cfg.foveated_mode = 0;
-    cfg.foveated_inner_radius = 0.0f;
-    cfg.motion_foveation = false;
-    cfg.game_anti_aliasing = 1;  // Game FXAA
-    cfg.fxaa_enabled = false;    // No double-blur mod FXAA
+    // Changes only RenderScale, TargetRefreshHz, Sharpen and AutoQuality. AA and other settings stay as set.
     if (preset == 0) {
         cfg.target_refresh_hz = 72;
         cfg.render_scale = 1.00f;
@@ -577,8 +573,9 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 cfg.grab_bars = (cfg.arm_mode == 2);
                 // One-time link at the moment of switching only: tracked -> lean + handlebar steering on,
                 // in-game on bars -> both off. Later manual toggles of either setting are respected and saved.
-                cfg.lean_to_turn_enabled = (cfg.arm_mode == 2);
-                cfg.handlebar_mode_enabled = (cfg.arm_mode == 2);
+                // Follow the ARMS switch only for a setting the user has not changed by hand.
+                if (!cfg.lean_to_turn_manual) cfg.lean_to_turn_enabled = (cfg.arm_mode == 2);
+                if (!cfg.handlebar_mode_manual) cfg.handlebar_mode_enabled = (cfg.arm_mode == 2);
                 Log::Line("[menu] Arms -> %s (grab=%d; linked LeanToTurn=%d HandlebarMode=%d)",
                           cfg.arm_mode == 2 ? "ingame_tracked" : "ingame",
                           cfg.grab_bars ? 1 : 0,
@@ -686,10 +683,12 @@ VrMenuActions VrMenu::Update(const XrControllerState& ctrl, VrConfig& cfg) {
                 break;
             case ITEM_LEAN_TURN:
                 cfg.lean_to_turn_enabled = !cfg.lean_to_turn_enabled;
+                cfg.lean_to_turn_manual = true;
                 changed = true;
                 break;
             case ITEM_HANDLEBAR:
                 cfg.handlebar_mode_enabled = !cfg.handlebar_mode_enabled;
+                cfg.handlebar_mode_manual = true;
                 changed = true;
                 break;
             case ITEM_OVERRIDE_PAD:

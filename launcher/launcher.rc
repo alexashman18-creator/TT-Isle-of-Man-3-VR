@@ -14,11 +14,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "TT3 VR contributors"
       VALUE "FileDescription", "TT3 VR Launcher"
-      VALUE "FileVersion", "0.4.5"
+      VALUE "FileVersion", "0.4.6"
       VALUE "InternalName", "TT3VR-Launcher"
       VALUE "OriginalFilename", "TT3VR-Launcher.exe"
       VALUE "ProductName", "TT3 VR"
-      VALUE "ProductVersion", "0.4.5"
+      VALUE "ProductVersion", "0.4.6"
       VALUE "LegalCopyright", "MIT License"
     END
   END

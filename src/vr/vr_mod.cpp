@@ -338,23 +338,20 @@ bool ApplyGameGraphicOptions() {
 
 void TickGameAntiAliasingTransition(bool rendered_3d) {
     if (!g_features.aa_cvar_ok) return;
-    if (ResetBusy() || g_detect_loading_active.load() != 0 || g_detect_ux_menu_open.load() || !DualStereoSettled()) {
-        return;
-    }
-
-    const int step = g_aa_transition_step.load();
-    if (step == 1) {
+    if (g_aa_transition_step.load() == 1) {
         if (g_frame_counter >= g_aa_transition_step2_frame) {
             const int desired = std::clamp(g_desired_game_aa.load(), 0, 3);
-            if (ApplyGameAntiAliasingValue(desired)) {
-                g_last_seen_game_aa.store(desired);
-            }
+            if (ApplyGameAntiAliasingValue(desired)) g_last_seen_game_aa.store(desired);
             g_aa_transition_step.store(0);
             g_aa_level_applied.store(true);
             g_aa_need_post_reset_reapply.store(false);
         }
         return;
     }
+    if (ResetBusy() || g_detect_loading_active.load() != 0 || g_detect_ux_menu_open.load() || !DualStereoSettled()) {
+        return;
+    }
+
 
     if (!g_vr_camera_enabled.load() || !rendered_3d) return;
 
@@ -365,11 +362,26 @@ void TickGameAntiAliasingTransition(bool rendered_3d) {
 
     ApplyGameGraphicOptions();
     const int desired = std::clamp(g_desired_game_aa.load(), 0, 3);
-    const int bounce = (desired == 0) ? 1 : 0;
-    if (ApplyGameAntiAliasingValue(bounce)) {
-        g_last_seen_game_aa.store(bounce);
-        g_aa_transition_step.store(1);
-        g_aa_transition_step2_frame = g_frame_counter + kAaTransitionDelayFrames;
+    if (g_cfg.game_aa_bounce) {
+        // Legacy path (GameAaBounce=1): switch AA to the opposite value, then back a few frames later.
+        const int bounce = (desired == 0) ? 1 : 0;
+        if (ApplyGameAntiAliasingValue(bounce)) {
+            g_last_seen_game_aa.store(bounce);
+            g_aa_transition_step.store(1);
+            g_aa_transition_step2_frame = g_frame_counter + kAaTransitionDelayFrames;
+            Log::Line("[aa] GameAaBounce=1: switched %d -> %d, restoring %s in %llu frames", desired, bounce, GameAaName(desired),
+                      static_cast<unsigned long long>(kAaTransitionDelayFrames));
+        }
+        return;
+    }
+    // Apply the wanted AA directly. The old path first switched AA to the opposite value and
+    // back a few frames later, which briefly turned AA off. GraphicOptions::Apply above rebuilds
+    // the post-process chain, so the direct apply is enough.
+    if (ApplyGameAntiAliasingValue(desired)) {
+        g_last_seen_game_aa.store(desired);
+        g_aa_level_applied.store(true);
+        g_aa_need_post_reset_reapply.store(false);
+        Log::Line("[aa] re-applied %s directly (no off/on switch)", GameAaName(desired));
     }
 }
 
@@ -644,6 +656,7 @@ std::atomic<ULONGLONG> g_last_gbuffer_tick{0};
 std::atomic<bool> g_gbuffer_seen_this_frame{false};
 std::atomic<std::uint16_t> g_last_drl_pass_count{0};
 std::atomic<int> g_consecutive_scene_frames{0};
+bool g_dual_ever_active = false;  // after dual stereo has run once, re-entry from cinema needs only a few scene frames
 // Same-frame dual-eye stereo runs ONLY at the clean boundary after Pass 0's
 // DeferredRenderLoop::Render returns: single RenderLayerDX11::Flush(false) to join worker
 // threads and reset the 512-slot pool to 0, then VideoDeviceDX11::LockContext() around
@@ -1472,7 +1485,7 @@ void __fastcall InitFromCameraDetour(void* view, const void* camera, const void*
                        && (g_orig_drl_render != nullptr)
                        && !g_dual_session_disabled.load()
                        && DualStereoSettled()
-                       && (g_consecutive_scene_frames.load() >= 60);
+                       && (g_consecutive_scene_frames.load() >= (g_dual_ever_active ? 3 : 60));
     const int eye = use_dual ? 0 : static_cast<int>(g_frame_counter & 1u);
 
     float eye0_tracked[12]{};
@@ -1669,7 +1682,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
                       && (render_desc != nullptr)
                       && (g_dual_view_ptr != 0)
                       && (g_active_swapchain != nullptr)
-                      && (g_consecutive_scene_frames.load() >= 60);
+                      && (g_consecutive_scene_frames.load() >= (g_dual_ever_active ? 3 : 60));
 
     if (!do_dual) {
         t_in_drl_pass = true;
@@ -1752,6 +1765,9 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
     // Flush Pass 0 ONCE at the clean post-DeferredRenderLoop boundary: joins worker threads,
     // executes Eye 0 onto the backbuffer, and resets the 512-slot RenderPass pool to 0.
     FlushPlayAllRenderLayer();
+    // Eye 0 has been executed; restore the game's own camera node now so the chase camera's
+    // follow/smoothing logic never reads an eye-offset position (third-person doubling).
+    if (has_saved_cam_node) WriteCameraWorldTransform(g_dual_cam_addr, saved_cam_node);
     const std::uint16_t pool_after_flush = ReadRenderPassPoolCount();
 
     QueryPerformanceCounter(&t1);
@@ -1801,6 +1817,24 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
         t_current_eye = 1;
         g_orig_drl_render(render_loop, render_desc);
         if (has_saved_cam_node) WriteCameraWorldTransform(g_dual_cam_addr, saved_cam_node);
+        if (g_dual_is_third_person) {
+            static ULONGLONG s_last_3p = 0;
+            const ULONGLONG now3 = GetTickCount64();
+            if (now3 - s_last_3p >= 1000) {
+                s_last_3p = now3;
+                float node_now[12]{};
+                const bool node_ok = g_dual_cam_addr && ReadCameraWorldTransform(g_dual_cam_addr, node_now);
+                float view_eye[3]{};
+                SafeRead(g_dual_view_ptr + g_offsets.view_eye, view_eye);
+                float vp[16]{};
+                SafeRead(g_dual_view_ptr + g_offsets.view_transform + g_offsets.transform_projection, vp);
+                const float dn = node_ok ? std::sqrt((node_now[3]-saved_cam_node[3])*(node_now[3]-saved_cam_node[3]) + (node_now[7]-saved_cam_node[7])*(node_now[7]-saved_cam_node[7]) + (node_now[11]-saved_cam_node[11])*(node_now[11]-saved_cam_node[11])) : -1.0f;
+                const float sep = std::sqrt((eye1_world[3]-eye0_world[3])*(eye1_world[3]-eye0_world[3]) + (eye1_world[7]-eye0_world[7])*(eye1_world[7]-eye0_world[7]) + (eye1_world[11]-eye0_world[11])*(eye1_world[11]-eye0_world[11]));
+                const float dview = std::sqrt((view_eye[0]-eye1_world[3])*(view_eye[0]-eye1_world[3]) + (view_eye[1]-eye1_world[7])*(view_eye[1]-eye1_world[7]) + (view_eye[2]-eye1_world[11])*(view_eye[2]-eye1_world[11]));
+                Log::Line("[stereo3p] dual=1 node_restored=%d node_vs_original=%.4fm eye_sep=%.4fm view_eye_vs_eye1=%.4fm projR=(%.4f,%.4f) ipd_scale=%.2f world_scale=%.2f chase_ipd=0.65",
+                          has_saved_cam_node ? 1 : 0, dn, sep, dview, vp[0], vp[2], g_cfg.ipd_scale, g_cfg.world_scale);
+            }
+        }
         const std::uint16_t pool_after_eye1 = ReadRenderPassPoolCount();
         g_gbuffer_seen_this_frame.store(false);
         QueryPerformanceCounter(&t3);
@@ -1809,6 +1843,7 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
         g_xr.RecordDualCpuTimings(static_cast<double>(t1.QuadPart - t0.QuadPart) * to_ms,
                                   static_cast<double>(t3.QuadPart - t2.QuadPart) * to_ms);
         g_dual_left_captured = true;
+        g_dual_ever_active = true;
 
         if (!g_logged_dual_active) {
             g_logged_dual_active = true;
@@ -2581,7 +2616,15 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
 
             // Visible wrist roll shares the 4-degree deadzone and uses a smooth 45 ms low-pass filter
             // so the right hand stays rock-solid at rest (identical to the left hand) with zero jitter or lag.
-            const float vis_deg = (twist_deg > kTwistDeadzoneDeg)
+            // ~1 deg hysteresis: once the visible roll starts (above 4 deg) it stays on until the
+            // twist drops below 3 deg, so a wrist hovering at the deadzone edge cannot flicker.
+            constexpr float kTwistHysteresisDeg = 1.0f;
+            if (g_ik_arms.right_twist_visible) {
+                if (twist_deg < kTwistDeadzoneDeg - kTwistHysteresisDeg) g_ik_arms.right_twist_visible = false;
+            } else if (twist_deg > kTwistDeadzoneDeg) {
+                g_ik_arms.right_twist_visible = true;
+            }
+            const float vis_deg = g_ik_arms.right_twist_visible
                 ? std::clamp(twist_deg - kTwistDeadzoneDeg, 0.0f, 36.0f)
                 : 0.0f;
             const float target_rad = vis_deg * 0.0174532925f;
@@ -2590,10 +2633,10 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
             // Inside the deadzone the right hand must be exactly the game's pose, like the left.
             // Drop the filtered roll straight away instead of letting its tail decay through the
             // apply threshold, which made the hand jump between the twisted and native pose.
-            if (vis_deg <= 0.0f) {
+            if (!g_ik_arms.right_twist_visible) {
+                // Back inside the deadzone: exactly the game's pose, like the left hand.
                 g_ik_arms.right_twist_rad = 0.0f;
             }
-            g_ik_arms.right_twist_visible = (vis_deg > 0.0f);
 
             // Compute exact world position of the right grip (invert rigid r_inv: p_world = R_inv^T * (p_local - t_inv)).
             const float bx = bar_pos.x - r_inv[3];
@@ -2623,7 +2666,8 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         g_ik_arms.hand_world_valid[hand] = false;
         if (hand == 1) g_ik_arms.right_twist_active = false;
         if (hand == 1 && g_cfg.handlebar_twist_throttle && g_ik_arms.held[1]
-            && g_ik_arms.right_twist_visible && g_ik_arms.right_twist_rad > 0.008f) {
+            && g_ik_arms.right_twist_visible) {
+            // No minimum roll: the filtered roll starts at 0 and fades in, so there is no small pop.
             // Deterministic handlebar grip axis in rider space (+X_cam = bike right, no feedback from finger IK).
             const Vec3 ax{c2r[0], c2r[4], c2r[8]};
             const float ax_len = std::sqrt(ax.x * ax.x + ax.y * ax.y + ax.z * ax.z);
@@ -3559,19 +3603,110 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
     return hr;
 }
 
-bool HookDxgiSwapChainPresent() {
-    for (int i = 0; i < 100 && !GetModuleHandleW(L"d3d11.dll"); ++i) {
-        Sleep(50);
-    }
-    Sleep(500);
+// Present hook without a dummy D3D11 device.
+// Creating a dummy device loads (and later unloads) the NVIDIA shader compiler nvgpucomp64.dll,
+// which raced the game's startup anti-cheat module checksum on 24 Dec (crash at TT3.exe+0xA361E2).
+// Instead, hook IDXGIFactory::CreateSwapChain / IDXGIFactory2::CreateSwapChainForHwnd through a
+// plain DXGI factory (no D3D device) and hook Present from the game's own swapchain when it is created.
+using PFN_CreateSwapChain = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
+using PFN_CreateSwapChainForHwnd = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*, HWND, const void*, const void*, IDXGIOutput*, void**);
+PFN_CreateSwapChain g_orig_create_swapchain = nullptr;
+PFN_CreateSwapChainForHwnd g_orig_create_swapchain_hwnd = nullptr;
+std::atomic<bool> g_present_hooked{false};
+std::mutex g_present_hook_mutex;
 
+bool HookPresentFromSwapChain(IDXGISwapChain* sc, const char* why) {
+    if (!sc || g_present_hooked.load()) return g_present_hooked.load();
+    std::lock_guard<std::mutex> lk(g_present_hook_mutex);
+    if (g_present_hooked.load()) return true;
+    void** vtable = *reinterpret_cast<void***>(sc);
+    void* present_addr = vtable[8];
+    const MH_STATUS c = MH_CreateHook(present_addr, reinterpret_cast<void*>(&PresentDetour),
+                                      reinterpret_cast<void**>(&g_orig_present));
+    if ((c != MH_OK && c != MH_ERROR_ALREADY_CREATED) || MH_EnableHook(present_addr) != MH_OK) {
+        Log::Line("[dx11] ERROR: failed to hook IDXGISwapChain::Present at %p (%s)", present_addr, why);
+        return false;
+    }
+    g_present_hooked.store(true);
+    Log::Line("[dx11] SUCCESS: hooked IDXGISwapChain::Present at %p (%s, no dummy D3D11 device)", present_addr, why);
+    return true;
+}
+
+HRESULT STDMETHODCALLTYPE CreateSwapChainDetour(IDXGIFactory* self, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** out) {
+    const HRESULT hr = g_orig_create_swapchain(self, dev, desc, out);
+    if (SUCCEEDED(hr) && out && *out) HookPresentFromSwapChain(*out, "game CreateSwapChain");
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE CreateSwapChainForHwndDetour(void* self, IUnknown* dev, HWND hwnd, const void* desc,
+                                                      const void* fs, IDXGIOutput* restrict_out, void** out) {
+    const HRESULT hr = g_orig_create_swapchain_hwnd(self, dev, hwnd, desc, fs, restrict_out, out);
+    if (SUCCEEDED(hr) && out && *out) HookPresentFromSwapChain(reinterpret_cast<IDXGISwapChain*>(*out), "game CreateSwapChainForHwnd");
+    return hr;
+}
+
+bool HookDxgiSwapChainCreation() {
+    for (int i = 0; i < 100 && !GetModuleHandleW(L"dxgi.dll"); ++i) Sleep(50);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    if (!dxgi) {
+        Log::Line("[dx11] ERROR: dxgi.dll not loaded");
+        return false;
+    }
+    using CreateFactory1Fn = HRESULT(WINAPI*)(UINT, REFIID, void**);
+    auto create1 = reinterpret_cast<CreateFactory1Fn>(GetProcAddress(dxgi, "CreateDXGIFactory1"));
+    IDXGIFactory* factory = nullptr;
+    HRESULT hr = E_FAIL;
+    if (create1) hr = create1(0, __uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory));
+    if ((!factory) ) {
+        using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
+        auto create0 = reinterpret_cast<CreateFactoryFn>(GetProcAddress(dxgi, "CreateDXGIFactory"));
+        if (create0) hr = create0(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory));
+    }
+    if (FAILED(hr) || !factory) {
+        Log::Line("[dx11] ERROR: CreateDXGIFactory failed hr=0x%08X", static_cast<unsigned>(hr));
+        return false;
+    }
+    void** vt = *reinterpret_cast<void***>(factory);
+    void* create_sc = vt[10];  // IDXGIFactory::CreateSwapChain
+    bool ok = false;
+    if (MH_CreateHook(create_sc, reinterpret_cast<void*>(&CreateSwapChainDetour),
+                      reinterpret_cast<void**>(&g_orig_create_swapchain)) == MH_OK
+        && MH_EnableHook(create_sc) == MH_OK) {
+        ok = true;
+        Log::Line("[dx11] Hooked IDXGIFactory::CreateSwapChain at %p", create_sc);
+    } else {
+        Log::Line("[dx11] WARNING: could not hook IDXGIFactory::CreateSwapChain");
+    }
+    // IDXGIFactory2::CreateSwapChainForHwnd is vtable slot 15.
+    static const GUID kIID_IDXGIFactory2 = {0x50c83a1c, 0xe072, 0x4c48, {0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}};
+    void* factory2 = nullptr;
+    if (SUCCEEDED(factory->QueryInterface(kIID_IDXGIFactory2, &factory2)) && factory2) {
+        void** vt2 = *reinterpret_cast<void***>(factory2);
+        void* create_hwnd = vt2[15];
+        if (create_hwnd != create_sc
+            && MH_CreateHook(create_hwnd, reinterpret_cast<void*>(&CreateSwapChainForHwndDetour),
+                             reinterpret_cast<void**>(&g_orig_create_swapchain_hwnd)) == MH_OK
+            && MH_EnableHook(create_hwnd) == MH_OK) {
+            ok = true;
+            Log::Line("[dx11] Hooked IDXGIFactory2::CreateSwapChainForHwnd at %p", create_hwnd);
+        }
+        reinterpret_cast<IUnknown*>(factory2)->Release();
+    }
+    factory->Release();
+    return ok;
+}
+
+// Fallback only: the old dummy-device path, used late (after startup) if the game's swapchain
+// was created before our factory hook and Present was never seen.
+bool HookDxgiSwapChainPresentDummy() {
+    if (g_present_hooked.load()) return true;
     HWND hwnd = CreateWindowExW(0, L"STATIC", L"TT3VRDummy", WS_OVERLAPPEDWINDOW,
                                 0, 0, 8, 8, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!hwnd) {
         Log::Line("[dx11] ERROR: CreateWindowExW failed");
         return false;
     }
-
     DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferCount = 1;
     sd.BufferDesc.Width = 8;
@@ -3582,7 +3717,6 @@ bool HookDxgiSwapChainPresent() {
     sd.SampleDesc.Count = 1;
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
     IDXGISwapChain* dummy_sc = nullptr;
     ID3D11Device* dummy_dev = nullptr;
     ID3D11DeviceContext* dummy_ctx = nullptr;
@@ -3591,37 +3725,24 @@ bool HookDxgiSwapChainPresent() {
         nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
         nullptr, 0, D3D11_SDK_VERSION,
         &sd, &dummy_sc, &dummy_dev, &fl, &dummy_ctx);
-
     if (FAILED(hr) || !dummy_sc) {
         Log::Line("[dx11] ERROR: D3D11CreateDeviceAndSwapChain dummy failed hr=0x%08X", static_cast<unsigned>(hr));
         DestroyWindow(hwnd);
         return false;
     }
-
-    void** vtable = *reinterpret_cast<void***>(dummy_sc);
-    void* present_addr = vtable[8];
-
+    const bool ok = HookPresentFromSwapChain(dummy_sc, "late fallback dummy device");
     dummy_sc->Release();
     if (dummy_ctx) dummy_ctx->Release();
     if (dummy_dev) dummy_dev->Release();
     DestroyWindow(hwnd);
-
-    if (MH_CreateHook(present_addr, reinterpret_cast<void*>(&PresentDetour),
-                      reinterpret_cast<void**>(&g_orig_present)) != MH_OK
-        || MH_EnableHook(present_addr) != MH_OK) {
-        Log::Line("[dx11] ERROR: failed to hook IDXGISwapChain::Present at %p", present_addr);
-        return false;
-    }
-
-    Log::Line("[dx11] SUCCESS: hooked IDXGISwapChain::Present at %p (alongside ReShade dxgi.dll)", present_addr);
-    return true;
+    return ok;
 }
 
 DWORD WINAPI InitThread(LPVOID) {
     g_exe_dir = GetExeDir();
     Log::Open(g_exe_dir + L"\\TT3VR.log");
     InstallCrashDiagnostics(g_exe_dir);
-    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.4.5: Dual-Stereo, 72 Hz Sweet Spot, Free/Static Arms, Animated Hands, Telemetry Haptics) ===");
+    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.4.6: Dual-Stereo, 72 Hz Sweet Spot, Free/Static Arms, Animated Hands, Telemetry Haptics) ===");
 
     g_cfg = LoadOrCreateVrConfig(g_exe_dir + L"\\TT3VR.ini");
     // When AutoSwitchVrMode=1, start in 2D Cinema Quad (VR camera OFF) until riding gameplay loads!
@@ -3647,8 +3768,7 @@ DWORD WINAPI InitThread(LPVOID) {
               g_cfg.handlebar_deadzone_deg, g_cfg.handlebar_range_deg, g_cfg.handlebar_curve, g_cfg.handlebar_smoothing,
               g_cfg.lean_deadzone_deg, g_cfg.lean_range_deg, g_cfg.lean_curve, g_cfg.lean_sensitivity,
               g_cfg.lean_lateral_weight, g_cfg.lean_smoothing, g_cfg.steering_override_stick ? 1 : 0);
-    Log::Line("[config] Foveated=%d(r=%.2f) HudMode=%d(d=%.2f,s=%.2f,h=%.2f) Hands=%d(snap=%d) Comfort=(hlock=%.2f,vig=%.2f,shake=%.2f) Haptics=(eng=%.2f,kerb=%.2f,slip=%.2f,land=%.2f)",
-              g_cfg.foveated_mode, g_cfg.foveated_inner_radius,
+    Log::Line("[config] HudMode=%d(d=%.2f,s=%.2f,h=%.2f) Hands=%d(snap=%d) Comfort=(hlock=%.2f,vig=%.2f,shake=%.2f) Haptics=(eng=%.2f,kerb=%.2f,slip=%.2f,land=%.2f)",
               g_cfg.hud_mode, g_cfg.hud_distance, g_cfg.hud_size, g_cfg.hud_height,
               g_cfg.hands_visible ? 1 : 0, g_cfg.hands_snap_to_bars ? 1 : 0,
               g_cfg.horizon_lock, g_cfg.vignette_strength, g_cfg.camera_shake_scale,
@@ -3775,7 +3895,17 @@ DWORD WINAPI InitThread(LPVOID) {
         g_input.InstallXInputHooks();
     }
 
-    HookDxgiSwapChainPresent();
+    HookDxgiSwapChainCreation();
+    // Late fallback: if the game created its swapchain before the factory hook was installed,
+    // Present is still unhooked. Wait well past startup (and the anti-cheat module scan) before
+    // using the old dummy-device path.
+    for (int i = 0; i < 300 && !g_present_hooked.load(); ++i) Sleep(100);
+    if (!g_present_hooked.load()) {
+        Log::Line("[dx11] Present not hooked via swapchain creation after 30 s; using late dummy-device fallback");
+        HookDxgiSwapChainPresentDummy();
+    } else {
+        Log::Line("[dx11] Present hook path: game swapchain creation (no dummy D3D11 device used)");
+    }
     return 0;
 }
 

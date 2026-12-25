@@ -27,6 +27,19 @@ All notable changes to TT3 VR are listed here.
 - **Analog Finger Curl (`IKLeftIndex..IKRightPinky`)**: hands open by default off the bars; analog Grip curls Middle/Ring/Pinky (and lightly Index) and analog Trigger curls Index, while gripping the bars restores the game's exact lever pose and finger IK weights untouched (~95 ms snap blend, forgiving grab radius).
 - **Auto Arm Calibration Prompt & Removal of Simple VR Boxes**: switching to `IN-GAME TRACKED` (or first launch in that mode without a saved calibration) automatically opens the arm-length calibration prompt; Simple VR Boxes mode and `VrHandsRenderer` drawing path are removed entirely.
 
+## [0.4.6] - 2026-12-25
+
+- **Third-person stereo**: the game's camera position is now restored right after each eye is rendered, so the chase camera never sees an eye-offset position. Added [stereo3p] log lines for diagnosis.
+- **Startup**: Present is now hooked from the game's own swapchain, without creating a temporary D3D11 device (which loaded the NVIDIA shader compiler during the anti-cheat startup check). If that fails, the old method is used after 30 seconds. The log says which path was used.
+- **Anti-aliasing**: AA is reapplied directly instead of being switched off and back on. Set GameAaBounce=1 to use the old method.
+- **Settings**: switching ARMS changes Lean-to-Turn and Handlebar steering only if you have not set them yourself. Launcher presets change only the settings they list, and the VR menu quality presets no longer change AA. The launcher's Config.json fix matches GameAntiAliasing instead of forcing FXAA.
+- **Descriptions**: every TT3VR.ini key now has a description.
+- **Launcher**: new Performance 0.95 button sets only RenderScale=0.95. Sharpen fallback is 0.25. Uninstall offers to restore Config.json, which is backed up only once.
+- **Removed** the unused foveated settings and RenderMode.
+- **Right hand**: about 1 degree of hysteresis around the twist deadzone, and the twist roll fades in from zero.
+- **Menus**: after dual stereo has run once, returning from the flat menu screen goes back to dual stereo after 3 scene frames instead of 60.
+- Defaults are unchanged: RenderScale 1.00, Sharpen 0.25, 72 Hz, AutoQuality 0, arms on bars by default. Recommended Virtual Desktop codec: **H.264+**.
+
 ## [0.4.5] - 2026-12-24
 
 ### Fixed

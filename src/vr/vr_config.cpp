@@ -22,129 +22,237 @@ constexpr const char* kDefaultVrIni =
     ";   F11 = Temporary override between 2D Cinema Quad and Stereo 3D VR\r\n"
     "\r\n"
     "[VR]\r\n"
+    "; 1 = VR mod on, 0 = mod does nothing (flat game)\r\n"
     "Enabled=1\r\n"
+    "; Headset refresh rate you use in Virtual Desktop (72 recommended; 80 or 90 need a lower RenderScale)\r\n"
     "TargetRefreshHz=72\r\n"
+    "; dual = both eyes rendered every frame (recommended); afr = alternate eyes per frame\r\n"
     "StereoMode=dual\r\n"
+    "; 1 = boot in the flat 2D cinema screen and switch to stereo VR when riding starts\r\n"
     "AutoSwitchVrMode=1\r\n"
+    "; 1 = an open game menu counts as not riding, so auto-switch shows the flat screen\r\n"
     "AutoSwitchMenuBlocksVr=1\r\n"
+    "; How riding is detected: both (default), hfsm or level\r\n"
     "AutoSwitchSignal=both\r\n"
+    "; Cockpit and world scale in first person (0.40 default; smaller = bigger world)\r\n"
     "WorldScale=0.40\r\n"
+    "; Stereo depth multiplier in first person (1.0 = natural, default 2.00)\r\n"
     "IPDScale=2.00\r\n"
+    "; Eye separation in metres to use instead of the headset IPD (0 = use headset)\r\n"
     "IPD_Override=0.0\r\n"
+    "; VR field of view multiplier (1.00 = headset FOV)\r\n"
     "FovMultiplier=0.98\r\n"
+    "; Move the rider camera forward (+) or back (-) in metres\r\n"
     "SeatOffsetForward=-0.06\r\n"
+    "; Move the rider camera up (+) or down (-) in metres\r\n"
     "SeatOffsetUp=0.00\r\n"
+    "; Move the rider camera right (+) or left (-) in metres\r\n"
     "SeatOffsetRight=0.00\r\n"
+    "; 1 = use the headset's per-eye projection (needed for correct stereo)\r\n"
     "OverrideProjection=1\r\n"
+    "; 1 = allow F9 to turn the per-eye projection off (debug only)\r\n"
     "AllowProjectionToggle=0\r\n"
+    "; 1 = helmet follows your head in helmet view\r\n"
     "CarryHelmet=1\r\n"
+    "; 1 = turn off the game's VSync so VR pacing controls frame timing\r\n"
     "DisableGameVSync=1\r\n"
+    "; 1 = render at the headset's per-eye resolution\r\n"
     "ForceVrResolution=1\r\n"
+    "; vr = keep the VR render size in menus (no resize); desktop = desktop size in menus\r\n"
     "CinemaResolution=vr\r\n"
+    "; aspect = keep 16:9 shape on the cinema screen; stretch = fill it\r\n"
     "CinemaFit=aspect\r\n"
+    "; Multiplier on per-eye resolution (1.00 = native; 0.95 = launcher Performance option)\r\n"
     "RenderScale=1.00\r\n"
+    "; Explicit render width in pixels (0 = auto from headset size x RenderScale)\r\n"
     "RenderWidth=0\r\n"
+    "; Explicit render height in pixels (0 = auto from headset size x RenderScale)\r\n"
     "RenderHeight=0\r\n"
+    "; 1 = extra edge smoothing in the mod's VR blit (0 = off; game FXAA is set by GameAntiAliasing)\r\n"
     "FXAA=0\r\n"
+    "; Mod CAS sharpening strength (0.0 = off, 0.20-0.30 recommended)\r\n"
     "Sharpen=0.25\r\n"
+"; Game anti-aliasing the mod applies: Off, FXAA, TAA or FXAA_TAA\r\n"
 "GameAntiAliasing=FXAA\r\n"
+    "; 0 = reapply AA directly (default); 1 = old method that switches AA off and back on (use if startup looks blurry)\r\n"
+    "GameAaBounce=0\r\n"
+    "; Key to open the VR settings menu (0x77 = F8; or click L3+R3)\r\n"
     "MenuToggleKeyVK=0x77\r\n"
+    "; Key to recenter the VR view and calibrate posture (0x79 = F10)\r\n"
     "RecenterKeyVK=0x79\r\n"
+    "; Key for a temporary switch between cinema screen and stereo VR (0x7A = F11)\r\n"
     "TrackingToggleKeyVK=0x7A\r\n"
+    "; Key for the debug projection toggle (0x78 = F9; needs AllowProjectionToggle=1)\r\n"
     "ProjectionToggleKeyVK=0x78\r\n"
+    "; Milliseconds between status lines in TT3VR.log\r\n"
     "LogIntervalMs=2000\r\n"
+    "; 1 = extra diagnostic logging\r\n"
     "VerboseLog=0\r\n"
+    "; 1 = the first-run controls tip has been shown\r\n"
     "FirstRunTipShown=0\r\n"
+    "; 1 = show FPS and frame time in the headset\r\n"
     "ShowFpsOverlay=0\r\n"
     "\r\n"
     "[Controller]\r\n"
+    "; 1 = VR mod on, 0 = mod does nothing (flat game)\r\n"
     "Enabled=1\r\n"
+    "; Controller slot (0 = first controller)\r\n"
     "Slot=0\r\n"
+    "; 1 = hide a physical Xbox pad while Touch controllers are active\r\n"
     "OverrideRealPad=0\r\n"
+    "; Thumbstick deadzone (0.0-0.5)\r\n"
     "StickDeadzone=0.08\r\n"
+    "; Trigger deadzone (0.0-0.5)\r\n"
     "TriggerDeadzone=0.05\r\n"
+    "; Grip squeeze level that counts as a grab (0.0-1.0)\r\n"
     "GripThreshold=0.55\r\n"
+    "; Master strength of controller rumble (0.0-1.0)\r\n"
     "HapticsIntensity=0.60\r\n"
+    "; Xbox button sent by the A button\r\n"
     "MapA=A\r\n"
+    "; Xbox button sent by the B button\r\n"
     "MapB=B\r\n"
+    "; Xbox button sent by the X button\r\n"
     "MapX=X\r\n"
+    "; Xbox button sent by the Y button\r\n"
     "MapY=Y\r\n"
+    "; Xbox button sent by the left grip\r\n"
     "MapLeftGrip=LB\r\n"
+    "; Xbox button sent by the right grip\r\n"
     "MapRightGrip=RB\r\n"
+    "; Xbox button sent by the menu button\r\n"
     "MapMenu=START\r\n"
+    "; Xbox button sent by clicking the left stick\r\n"
     "MapLeftStickClick=RB\r\n"
+    "; Xbox button sent by clicking the right stick\r\n"
     "MapRightStickClick=R3\r\n"
     "\r\n"
     "[Steering]\r\n"
+    "; 1 = steer by leaning your head into corners\r\n"
     "LeanToTurn=0\r\n"
+    "; 1 = you set LeanToTurn yourself, so switching ARMS no longer changes it\r\n"
+    "LeanToTurnManual=0\r\n"
+    "; Head lean ignored below this angle (degrees)\r\n"
     "LeanDeadzoneDeg=1.5\r\n"
+    "; Lean steering sensitivity multiplier\r\n"
     "LeanSensitivity=1.00\r\n"
+    "; Head lean angle that gives full steering (degrees)\r\n"
     "LeanRangeDeg=18.0\r\n"
+    "; Lean steering response curve (1.0 = linear)\r\n"
     "LeanCurve=1.15\r\n"
+    "; How much sideways head movement adds to lean steering\r\n"
     "LeanLateralWeight=0.20\r\n"
+    "; Lean steering smoothing time (seconds)\r\n"
     "LeanSmoothing=0.03\r\n"
+    "; 1 = steer by turning the controllers like handlebars\r\n"
     "HandlebarMode=0\r\n"
+    "; 1 = you set HandlebarMode yourself, so switching ARMS no longer changes it\r\n"
+    "HandlebarModeManual=0\r\n"
+    "; Controller bar turn ignored below this angle (degrees)\r\n"
     "HandlebarDeadzoneDeg=0.60\r\n"
+    "; Controller bar turn that gives full steering (degrees)\r\n"
     "HandlebarRangeDeg=18.00\r\n"
+    "; Handlebar steering response curve (1.0 = linear)\r\n"
     "HandlebarCurve=1.15\r\n"
+    "; Handlebar steering smoothing time (seconds)\r\n"
     "HandlebarSmoothing=0.03\r\n"
+    "; 1 = twist the right wrist back on the bar to accelerate (In-Game Tracked arms only)\r\n"
     "HandlebarTwistThrottle=0\r\n"
+    "; Wrist twist angle that gives full throttle (degrees)\r\n"
     "HandlebarTwistRangeDeg=45.0\r\n"
+    "; 0 = blend lean/handlebar steering with the left stick; 1 = immersive steering overrides the stick\r\n"
     "OverrideStick=0\r\n"
     "\r\n"
     "[Foveated]\r\n"
-    "Foveated=off\r\n"
-    "FoveatedInnerRadius=0.00\r\n"
+    "; 1 = lower render scale between rides to hold the target FPS (runtime only, never saved)\r\n"
     "AutoQuality=0\r\n"
-    "MotionFoveation=0\r\n"
     "\r\n"
     "[HUD]\r\n"
+    "; HUD placement: dash, floating or game\r\n"
     "HudMode=dash\r\n"
+    "; HUD distance from the eyes (metres)\r\n"
     "HudDistance=0.85\r\n"
+    "; HUD size multiplier\r\n"
     "HudSize=0.80\r\n"
+    "; HUD vertical offset (metres)\r\n"
     "HudHeight=-0.22\r\n"
     "\r\n"
     "[Hands]\r\n"
+    "; 1 = show mod VR hands (legacy)\r\n"
     "HandsVisible=0\r\n"
+    "; 1 = snap mod VR hands to the bars (legacy)\r\n"
     "HandsSnapToBars=0\r\n"
     "\r\n"
     "[Arms]\r\n"
+    "; 1 = show mod VR arms (legacy)\r\n"
     "ArmsVisible=0\r\n"
+    "; ingame = game rider arms on the bars (default); ingame_tracked = arms follow your controllers\r\n"
     "ArmMode=ingame\r\n"
+    "; 1 = squeeze grip near the bars to hold them (In-Game Tracked arms)\r\n"
     "GrabBars=0\r\n"
+    "; Distance from the grip within which a squeeze grabs the bar (metres)\r\n"
     "GrabRadius=0.22\r\n"
+    "; Shoulder width used for arm IK (metres)\r\n"
     "ShoulderWidth=0.38\r\n"
+    "; How far shoulders sit below the headset (metres)\r\n"
     "ShoulderDrop=0.22\r\n"
+    "; How far shoulders sit behind the headset (metres)\r\n"
     "ShoulderBack=0.08\r\n"
+    "; Arm length multiplier (set by CALIBRATE ARMS)\r\n"
     "ArmLengthScale=1.00\r\n"
+    "; Left hand rotation offset pitch,yaw,roll (degrees)\r\n"
     "HandRotOffsetL=0.0,0.0,0.0\r\n"
+    "; Right hand rotation offset pitch,yaw,roll (degrees)\r\n"
     "HandRotOffsetR=0.0,0.0,0.0\r\n"
+    "; Steering sensitivity when both hands hold the bars\r\n"
     "GrabSteerSensitivity=1.05\r\n"
+    "; Bar turn angle that gives full steering when holding the bars (degrees)\r\n"
     "GrabSteerRangeDeg=32.00\r\n"
+    "; 1 = twist throttle while grabbing the bars\r\n"
     "GrabTwistThrottle=0\r\n"
+    "; Button used for rear brake while grabbing (e.g. X)\r\n"
     "GrabRearBrake=X\r\n"
+    "; hold = hold grip to stay on bars; toggle = squeeze to grab/release\r\n"
     "GrabGripMode=hold\r\n"
+    "; 1 = small pulse when a hand is close enough to grab the bar\r\n"
     "GrabReadyHaptic=1\r\n"
+    "; Strength of the grab-ready pulse (0.0-1.0)\r\n"
     "GrabReadyStrength=0.25\r\n"
+    "; 1 = twist the left wrist to use the front brake while both hands hold the bars\r\n"
     "TwistBrake=0\r\n"
+    "; Left wrist twist ignored below this angle (degrees)\r\n"
     "TwistBrakeDeadzoneDeg=6.00\r\n"
+    "; Left wrist twist that gives full brake (degrees)\r\n"
     "TwistBrakeRangeDeg=25.00\r\n"
+    "; Twist brake strength multiplier\r\n"
     "TwistBrakeStrength=1.00\r\n"
+    "; Twist brake response curve (1.0 = linear)\r\n"
     "TwistBrakeCurve=1.00\r\n"
+    "; 1 = also hide extra rider arm parts\r\n"
     "HideRiderArmsExtra=0\r\n"
+    "; 1 = arm length was calibrated; the automatic estimate is not used\r\n"
     "ArmLengthCalibrated=0\r\n"
     "\r\n"
     "[Comfort]\r\n"
+    "; 1 = lock the camera to the bike frame (0 = original camera)\r\n"
     "BikeSmoothing=1\r\n"
+    "; Camera smoothing level for pitch/roll jitter\r\n"
     "CameraSmoothing=0\r\n"
+    "; Counter bike lean toward the horizon (0.00 = natural lean)\r\n"
     "HorizonLock=0.00\r\n"
+    "; Speed vignette strength (0.00 = off)\r\n"
     "VignetteStrength=0.00\r\n"
+    "; Camera shake multiplier (1.00 = game default)\r\n"
     "CameraShakeScale=1.00\r\n"
     "\r\n"
     "[Haptics]\r\n"
+    "; Engine rumble strength (0.0-1.0)\r\n"
     "EngineStrength=0.45\r\n"
+    "; Kerb rumble strength (0.0-1.0)\r\n"
     "KerbStrength=0.80\r\n"
+    "; Tyre slip rumble strength (0.0-1.0)\r\n"
     "SlipStrength=0.65\r\n"
+    "; Landing impact rumble strength (0.0-1.0)\r\n"
     "LandingStrength=0.95\r\n";
 
 float ReadFloat(const wchar_t* sec, const wchar_t* key, float def, const wchar_t* path) {
@@ -211,7 +319,6 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     const wchar_t* p = ini_path.c_str();
     VrConfig c{};
     c.enabled = ReadIntHexOrDec(L"VR", L"Enabled", 1, p) != 0;
-    c.render_mode = ReadIntHexOrDec(L"VR", L"RenderMode", 0, p);
     {
         std::string sm = ReadStr(L"VR", L"StereoMode", "dual", p);
         for (auto& ch : sm) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -261,6 +368,8 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
         else if (gaa == "fxaa_taa" || gaa == "fxaa+taa" || gaa == "3") c.game_anti_aliasing = 3;
         else c.game_anti_aliasing = 1;
         AppendIfMissing(L"VR", L"GameAntiAliasing", L"FXAA", p);
+        c.game_aa_bounce = ReadIntHexOrDec(L"VR", L"GameAaBounce", 0, p) != 0;
+        AppendIfMissing(L"VR", L"GameAaBounce", L"0", p);
     }
 
     c.menu_toggle_key_vk = ReadIntHexOrDec(L"VR", L"MenuToggleKeyVK", 0x77, p);
@@ -292,6 +401,8 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.map_right_stick_click = ReadStr(L"Controller", L"MapRightStickClick", "R3", p);
 
     c.lean_to_turn_enabled = ReadIntHexOrDec(L"Steering", L"LeanToTurn", 0, p) != 0;
+    c.lean_to_turn_manual = ReadIntHexOrDec(L"Steering", L"LeanToTurnManual", 0, p) != 0;
+    AppendIfMissing(L"Steering", L"LeanToTurnManual", L"0", p);
     c.lean_deadzone_deg = std::clamp(ReadFloat(L"Steering", L"LeanDeadzoneDeg", 1.5f, p), 0.0f, 20.0f);
     AppendIfMissing(L"Steering", L"LeanDeadzoneDeg", L"1.5", p);
     c.lean_sensitivity = std::clamp(ReadFloat(L"Steering", L"LeanSensitivity", 1.0f, p), 0.2f, 3.0f);
@@ -304,6 +415,8 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     AppendIfMissing(L"Steering", L"LeanSmoothing", L"0.03", p);
 
     c.handlebar_mode_enabled = ReadIntHexOrDec(L"Steering", L"HandlebarMode", 0, p) != 0;
+    c.handlebar_mode_manual = ReadIntHexOrDec(L"Steering", L"HandlebarModeManual", 0, p) != 0;
+    AppendIfMissing(L"Steering", L"HandlebarModeManual", L"0", p);
     c.handlebar_deadzone_deg = std::clamp(ReadFloat(L"Steering", L"HandlebarDeadzoneDeg", 0.6f, p), 0.0f, 15.0f);
     AppendIfMissing(L"Steering", L"HandlebarDeadzoneDeg", L"0.60", p);
     c.handlebar_range_deg = std::clamp(ReadFloat(L"Steering", L"HandlebarRangeDeg", 18.0f, p), 6.0f, 75.0f);
@@ -317,22 +430,9 @@ VrConfig LoadOrCreateVrConfig(const std::wstring& ini_path) {
     c.handlebar_twist_range_deg = std::clamp(ReadFloat(L"Steering", L"HandlebarTwistRangeDeg", 45.0f, p), 15.0f, 90.0f);
     c.steering_override_stick = ReadIntHexOrDec(L"Steering", L"OverrideStick", 0, p) != 0;
 
-    // [Foveated]
-    {
-        std::string fv = ReadStr(L"Foveated", L"Foveated", "off", p);
-        for (auto& ch : fv) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (fv == "off" || fv == "0") c.foveated_mode = 0;
-        else if (fv == "low" || fv == "1") c.foveated_mode = 1;
-        else if (fv == "high" || fv == "3") c.foveated_mode = 3;
-        else c.foveated_mode = 2;
-        AppendIfMissing(L"Foveated", L"Foveated", L"off", p);
-    }
-    c.foveated_inner_radius = std::clamp(ReadFloat(L"Foveated", L"FoveatedInnerRadius", 0.0f, p), 0.0f, 0.75f);
-    AppendIfMissing(L"Foveated", L"FoveatedInnerRadius", L"0.00", p);
+    // [Foveated] section kept for AutoQuality only; dead foveated keys are ignored.
     c.auto_quality = ReadIntHexOrDec(L"Foveated", L"AutoQuality", 0, p) != 0;
     AppendIfMissing(L"Foveated", L"AutoQuality", L"0", p);
-    c.motion_foveation = ReadIntHexOrDec(L"Foveated", L"MotionFoveation", 0, p) != 0;
-    AppendIfMissing(L"Foveated", L"MotionFoveation", L"0", p);
     c.target_refresh_hz = std::clamp(ReadIntHexOrDec(L"VR", L"TargetRefreshHz", 72, p), 0, 144);
     AppendIfMissing(L"VR", L"TargetRefreshHz", L"72", p);
     c.camera_smoothing = std::clamp(ReadIntHexOrDec(L"Comfort", L"CameraSmoothing", 0, p), 0, 3);
@@ -481,11 +581,13 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteFloat(L"Controller", L"HapticsIntensity", c.haptics_intensity, p);
 
     WriteInt(L"Steering", L"LeanToTurn", c.lean_to_turn_enabled ? 1 : 0, p);
+    WriteInt(L"Steering", L"LeanToTurnManual", c.lean_to_turn_manual ? 1 : 0, p);
     WriteFloat(L"Steering", L"LeanSensitivity", c.lean_sensitivity, p);
     WriteFloat(L"Steering", L"LeanRangeDeg", c.lean_range_deg, p);
     WriteFloat(L"Steering", L"LeanCurve", c.lean_curve, p);
     WriteFloat(L"Steering", L"LeanSmoothing", c.lean_smoothing, p);
     WriteInt(L"Steering", L"HandlebarMode", c.handlebar_mode_enabled ? 1 : 0, p);
+    WriteInt(L"Steering", L"HandlebarModeManual", c.handlebar_mode_manual ? 1 : 0, p);
     WriteFloat(L"Steering", L"HandlebarDeadzoneDeg", c.handlebar_deadzone_deg, p);
     WriteFloat(L"Steering", L"HandlebarRangeDeg", c.handlebar_range_deg, p);
     WriteFloat(L"Steering", L"HandlebarCurve", c.handlebar_curve, p);
@@ -493,11 +595,7 @@ bool SaveVrConfig(const std::wstring& ini_path, const VrConfig& c) {
     WriteInt(L"Steering", L"HandlebarTwistThrottle", c.handlebar_twist_throttle ? 1 : 0, p);
     WriteInt(L"Steering", L"OverrideStick", c.steering_override_stick ? 1 : 0, p);
 
-    static const wchar_t* kFovNames[4] = {L"off", L"low", L"medium", L"high"};
-    WritePrivateProfileStringW(L"Foveated", L"Foveated", kFovNames[std::clamp(c.foveated_mode, 0, 3)], p);
-    WriteFloat(L"Foveated", L"FoveatedInnerRadius", c.foveated_inner_radius, p);
     WriteInt(L"Foveated", L"AutoQuality", c.auto_quality ? 1 : 0, p);
-    WriteInt(L"Foveated", L"MotionFoveation", c.motion_foveation ? 1 : 0, p);
     WriteInt(L"VR", L"TargetRefreshHz", c.target_refresh_hz, p);
     WriteInt(L"Comfort", L"CameraSmoothing", c.camera_smoothing, p);
     WriteInt(L"Comfort", L"BikeSmoothing", c.bike_smoothing ? 1 : 0, p);

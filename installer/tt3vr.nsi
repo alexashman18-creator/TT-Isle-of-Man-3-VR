@@ -1,5 +1,5 @@
 ; TT3 VR installer (NSIS 3). Build with scripts/build-release.sh, which passes:
-;   -DVERSION=0.4.5 -DSTAGE=<staged folder> -DOUTFILE=<path to TT3VR-Setup.exe>
+;   -DVERSION=0.4.6 -DSTAGE=<staged folder> -DOUTFILE=<path to TT3VR-Setup.exe>
 ; The setup installs the launcher + mod payload for the current user; the launcher then
 ; finds TT3 and installs the mod files into the game folder.
 Unicode true
@@ -8,7 +8,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.4.5"
+  !define VERSION "0.4.6"
 !endif
 !ifndef STAGE
   !define STAGE "../artifacts/release/stage"
