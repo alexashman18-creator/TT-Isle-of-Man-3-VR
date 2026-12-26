@@ -61,6 +61,7 @@ using GraphicOptionsApplyFn = void(__fastcall*)(void* graphic_options);
 DoUpdateFn g_orig_do_update = nullptr;
 InitFromCameraFn g_orig_init_from_camera = nullptr;
 SetViewProjectionFn g_set_view_projection = nullptr;
+SetViewProjectionFn g_orig_set_view_projection = nullptr;
 RebuildFrustumFn g_rebuild_frustum = nullptr;
 using IKHandUpdateTargetFn = void(__fastcall*)(void*, const float*);
 using IKSolve2BonesFn = void(__fastcall*)(void*, void*, void*, const float*, float*, bool, float, const float*);
@@ -129,6 +130,7 @@ bool g_has_prev_bike_pos = false;
 
 thread_local bool t_in_drl_pass = false;
 thread_local int t_current_eye = 0;
+thread_local bool t_in_our_set_vp = false;
 
 // Feature 4 (Comfort: CameraShakeScale) & Feature 5 (Telemetry)
 bool g_has_smooth_cam = false;
@@ -1152,7 +1154,9 @@ void ApplyEyeToViewContext(std::uintptr_t view_addr,
 
     float view_mat[16]{};
     RigidViewMatrix44(tracked, view_mat);
+    t_in_our_set_vp = true;
     g_set_view_projection(reinterpret_cast<void*>(transform), view_mat, proj);
+    t_in_our_set_vp = false;
 
     const float eye_pos[3] = {tracked[3], tracked[7], tracked[11]};
     std::memcpy(reinterpret_cast<void*>(view_addr + g_offsets.view_eye), eye_pos, sizeof(eye_pos));
@@ -1193,6 +1197,44 @@ void FlushPlayAllRenderLayer() {
     }
 }
 
+void __fastcall SetViewProjectionDetour(void* transform_ptr, const float* view_mat, const float* proj_mat) {
+    if (!t_in_our_set_vp && t_in_drl_pass && g_vr_camera_enabled.load()
+        && g_dual_view_ptr != 0 && proj_mat != nullptr
+        && reinterpret_cast<std::uintptr_t>(transform_ptr) == (g_dual_view_ptr + g_offsets.view_transform)) {
+        const int tp = g_dual_is_third_person ? 1 : 0;
+        const int eye = (t_current_eye == 1) ? 1 : 0;
+        float p_in[16]{};
+        if (SafeRead(reinterpret_cast<std::uintptr_t>(proj_mat), p_in)) {
+            static int s_svp_logs[2] = {0, 0};
+            if (s_svp_logs[tp] < 6) {
+                ++s_svp_logs[tp];
+                Log::Line("[stereo3p] SetViewProjection inside DRL (tp=%d eye=%d gbuf=%d): inP=(%.4f,%.4f,%.4f,%.4f,p11=%.4f,p14=%.2f,p15=%.2f)",
+                          tp, eye, g_gbuffer_seen_this_frame.load() ? 1 : 0,
+                          p_in[0], p_in[2], p_in[5], p_in[6], p_in[11], p_in[14], p_in[15]);
+            }
+            // If the engine overwrites the main ViewContext with a 3D perspective projection during DRL,
+            // preserve our asymmetric OpenXR FOV so the eyes never diverge into a double image.
+            if (p_in[14] < -0.5f && g_override_proj.load() && g_dual_views[eye].valid) {
+                float fixed_proj[16]{};
+                std::memcpy(fixed_proj, p_in, sizeof(fixed_proj));
+                ApplyOpenXrFovToProjection(fixed_proj,
+                                           g_dual_views[eye].fov.angleLeft, g_dual_views[eye].fov.angleRight,
+                                           g_dual_views[eye].fov.angleUp, g_dual_views[eye].fov.angleDown,
+                                           g_cfg.fov_multiplier);
+                static int s_guard_logs[2] = {0, 0};
+                if (s_guard_logs[tp] < 4) {
+                    ++s_guard_logs[tp];
+                    Log::Line("[stereo3p] Guarded main ViewContext projection in DRL (tp=%d eye=%d): (%.4f,%.4f) -> (%.4f,%.4f)",
+                              tp, eye, p_in[0], p_in[2], fixed_proj[0], fixed_proj[2]);
+                }
+                g_orig_set_view_projection(transform_ptr, view_mat, fixed_proj);
+                return;
+            }
+        }
+    }
+    g_orig_set_view_projection(transform_ptr, view_mat, proj_mat);
+}
+
 void __fastcall RenderGBufferDetour(void* self, void* rl, const void* rci, const void* vis_mode, bool b) {
     g_last_gbuffer_tick.store(GetTickCount64());
     g_gbuffer_seen_this_frame.store(true);
@@ -1200,6 +1242,20 @@ void __fastcall RenderGBufferDetour(void* self, void* rl, const void* rci, const
     if (n < 3) {
         Log::Line("[trace] RenderGBuffer#%d enter (vis_mode=%p in_drl=%d)",
                   n, vis_mode, t_in_drl_pass ? 1 : 0);
+    }
+    if (t_in_drl_pass && g_vr_camera_enabled.load() && g_dual_view_ptr != 0) {
+        const int tp = g_dual_is_third_person ? 1 : 0;
+        const int eye = (t_current_eye == 1) ? 1 : 0;
+        static bool s_logged_gbuf_proj[2][2] = {{false, false}, {false, false}};
+        if (!s_logged_gbuf_proj[tp][eye]) {
+            s_logged_gbuf_proj[tp][eye] = true;
+            float vp[16]{};
+            float veye[3]{};
+            SafeRead(g_dual_view_ptr + g_offsets.view_transform + g_offsets.transform_projection, vp);
+            SafeRead(g_dual_view_ptr + g_offsets.view_eye, veye);
+            Log::Line("[stereo3p] RenderGBuffer (tp=%d eye=%d): P=(%.4f,%.4f,%.4f,%.4f,p14=%.2f,p15=%.2f) eye=(%.3f,%.3f,%.3f)",
+                      tp, eye, vp[0], vp[2], vp[5], vp[6], vp[14], vp[15], veye[0], veye[1], veye[2]);
+        }
     }
     g_orig_render_gbuffer(self, rl, rci, vis_mode, b);
     if (n < 3) {
@@ -1831,8 +1887,8 @@ void __fastcall DeferredRenderLoopRenderDetour(void* render_loop, void* render_d
                 const float dn = node_ok ? std::sqrt((node_now[3]-saved_cam_node[3])*(node_now[3]-saved_cam_node[3]) + (node_now[7]-saved_cam_node[7])*(node_now[7]-saved_cam_node[7]) + (node_now[11]-saved_cam_node[11])*(node_now[11]-saved_cam_node[11])) : -1.0f;
                 const float sep = std::sqrt((eye1_world[3]-eye0_world[3])*(eye1_world[3]-eye0_world[3]) + (eye1_world[7]-eye0_world[7])*(eye1_world[7]-eye0_world[7]) + (eye1_world[11]-eye0_world[11])*(eye1_world[11]-eye0_world[11]));
                 const float dview = std::sqrt((view_eye[0]-eye1_world[3])*(view_eye[0]-eye1_world[3]) + (view_eye[1]-eye1_world[7])*(view_eye[1]-eye1_world[7]) + (view_eye[2]-eye1_world[11])*(view_eye[2]-eye1_world[11]));
-                Log::Line("[stereo3p] dual=1 node_restored=%d node_vs_original=%.4fm eye_sep=%.4fm view_eye_vs_eye1=%.4fm projR=(%.4f,%.4f) ipd_scale=%.2f world_scale=%.2f chase_ipd=0.65",
-                          has_saved_cam_node ? 1 : 0, dn, sep, dview, vp[0], vp[2], g_cfg.ipd_scale, g_cfg.world_scale);
+                Log::Line("[stereo3p] dual=1 node_restored=%d node_vs_original=%.4fm eye_sep=%.4fm view_eye_vs_eye1=%.4fm projR=(%.4f,%.4f,%.4f,%.4f,p14=%.2f,p15=%.2f) ipd_scale=%.2f world_scale=%.2f chase_ipd=0.65",
+                          has_saved_cam_node ? 1 : 0, dn, sep, dview, vp[0], vp[2], vp[5], vp[6], vp[14], vp[15], g_cfg.ipd_scale, g_cfg.world_scale);
             }
         }
         const std::uint16_t pool_after_eye1 = ReadRenderPassPoolCount();
@@ -2085,6 +2141,22 @@ struct NativeIkArmState {
     bool has_ctrl_rest[2] = {false, false};
     bool rest_from_calib[2] = {false, false};
     Quat ctrl_rest_q[2] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+
+    // Exact per-hand bone-axis convention derived directly from PlayAll's live bar_local matrix
+    // (eliminates hardcoded right-hand sign/mirroring guesses that caused +/-180 deg wrist twist spasms).
+    bool has_bone_axes[2] = {false, false};
+    int bone_i_fwd[2] = {0, 0};
+    float bone_s_fwd[2] = {1.0f, -1.0f};
+    int bone_i_up[2] = {2, 2};
+    float bone_s_up[2] = {1.0f, 1.0f};
+    int bone_i_side[2] = {1, 1};
+    float bone_det_sign[2] = {1.0f, 1.0f};
+    float bone_r_n[2][9] = {
+        {1,0,0, 0,1,0, 0,0,1},
+        {1,0,0, 0,1,0, 0,0,1},
+    };
+    int free_log_count[2] = {0, 0};
+    ULONGLONG last_free_log_tick[2] = {0, 0};
 
     // Latest tracked hand frame in rider model space (used by finger IK objects IKLeftIndex..IKRightPinky).
     Vec3 hand_wrist_pos[2]{};
@@ -2539,27 +2611,95 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
 
     float bone_mat[12]{};
     {
-        // Straight coaxial neutral hand in camera space (derived from SK_Hand_L/R bone axes:
-        //   L: bone +X = fwd(-Z), bone -Y = right(+X), bone +Z = dorsal(+Y)
-        //   R: bone -X = fwd(-Z), bone -Y = right(+X), bone -Z = dorsal(+Y)
-        // with natural ±18 deg inward pronation around -Z matching a real hand holding a Quest controller).
-        constexpr float kPronRad = 18.0f * 0.0174532925f;
-        const float cp = std::cos(kPronRad);
-        const float sp = (hand == 0 ? +1.0f : -1.0f) * std::sin(kPronRad);
+        // Derive the exact per-hand bone-axis convention directly from PlayAll's live bar_local matrix
+        // once per hand so SK_Hand_L and SK_Hand_R both get an exact, non-flipped neutral basis
+        // matching the game's own rig (fixes right-hand +/-180 deg wrist twist spasm when free).
+        if (!g_ik_arms.has_bone_axes[hand]) {
+            float r_bc[9]{};
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    r_bc[r * 3 + c] = c2r[0 * 4 + r] * bar_local[0 * 4 + c]
+                                    + c2r[1 * 4 + r] * bar_local[1 * 4 + c]
+                                    + c2r[2 * 4 + r] * bar_local[2 * 4 + c];
+                }
+            }
+            Vec3 cols[3];
+            for (int c = 0; c < 3; ++c) {
+                const float x = r_bc[0 * 3 + c], y = r_bc[1 * 3 + c], z = r_bc[2 * 3 + c];
+                const float len = std::sqrt(x * x + y * y + z * z);
+                const float inv = (len > 1e-5f) ? (1.0f / len) : 1.0f;
+                cols[c] = {x * inv, y * inv, z * inv};
+            }
+            auto cross3 = [](const Vec3& a, const Vec3& b) -> Vec3 {
+                return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+            };
+            const Vec3 c1xc2 = cross3(cols[1], cols[2]);
+            const float det = cols[0].x * c1xc2.x + cols[0].y * c1xc2.y + cols[0].z * c1xc2.z;
+            const float det_sign = (det >= 0.0f) ? 1.0f : -1.0f;
 
-        // Build R_neutral_cam = R_z(±18 deg) * R_straight[hand] explicitly:
-        //   L: col0=(0,0,-1), col1=(-cp,-sp,0), col2=(-sp,cp,0)
-        //   R: col0=(0,0,+1), col1=(-cp,-sp,0), col2=(+sp,-cp,0)
-        float r_n[9];
-        if (hand == 0) {
-            r_n[0] =  0.0f; r_n[1] = -cp;   r_n[2] = -sp;
-            r_n[3] =  0.0f; r_n[4] = -sp;   r_n[5] =  cp;
-            r_n[6] = -1.0f; r_n[7] =  0.0f; r_n[8] =  0.0f;
-        } else {
-            r_n[0] =  0.0f; r_n[1] = -cp;   r_n[2] =  sp;
-            r_n[3] =  0.0f; r_n[4] = -sp;   r_n[5] = -cp;
-            r_n[6] =  1.0f; r_n[7] =  0.0f; r_n[8] =  0.0f;
+            // Forward in camera space is -Z_cam = (0, 0, -1).
+            int i_fwd = 0;
+            float best_fwd = -1.0f;
+            for (int c = 0; c < 3; ++c) {
+                const float a = std::fabs(cols[c].z);
+                if (a > best_fwd) { best_fwd = a; i_fwd = c; }
+            }
+            const float s_fwd = (-cols[i_fwd].z >= 0.0f) ? 1.0f : -1.0f;
+
+            // Dorsal-up in camera space is +Y_cam = (0, +1, 0).
+            int i_up = (i_fwd + 1) % 3;
+            float best_up = -1.0f;
+            for (int c = 0; c < 3; ++c) {
+                if (c == i_fwd) continue;
+                const float a = std::fabs(cols[c].y);
+                if (a > best_up) { best_up = a; i_up = c; }
+            }
+            const float s_up = (cols[i_up].y >= 0.0f) ? 1.0f : -1.0f;
+            const int i_side = 3 - i_fwd - i_up;
+
+            // Build straight coaxial neutral hand in camera space with gentle +/-18 deg inward pronation.
+            constexpr float kPronRad = 18.0f * 0.0174532925f;
+            const float cp = std::cos(kPronRad);
+            const float sp = (hand == 0 ? +1.0f : -1.0f) * std::sin(kPronRad);
+            const Vec3 u_fwd{0.0f, 0.0f, -1.0f};
+            const Vec3 u_up{-sp, cp, 0.0f};
+
+            Vec3 n_cols[3]{};
+            n_cols[i_fwd] = {s_fwd * u_fwd.x, s_fwd * u_fwd.y, s_fwd * u_fwd.z};
+            n_cols[i_up]  = {s_up  * u_up.x,  s_up  * u_up.y,  s_up  * u_up.z};
+            const Vec3 side_raw = cross3(n_cols[(i_side + 1) % 3], n_cols[(i_side + 2) % 3]);
+            n_cols[i_side] = {det_sign * side_raw.x, det_sign * side_raw.y, det_sign * side_raw.z};
+
+            for (int c = 0; c < 3; ++c) {
+                g_ik_arms.bone_r_n[hand][0 * 3 + c] = n_cols[c].x;
+                g_ik_arms.bone_r_n[hand][1 * 3 + c] = n_cols[c].y;
+                g_ik_arms.bone_r_n[hand][2 * 3 + c] = n_cols[c].z;
+            }
+            g_ik_arms.bone_i_fwd[hand] = i_fwd;
+            g_ik_arms.bone_s_fwd[hand] = s_fwd;
+            g_ik_arms.bone_i_up[hand]  = i_up;
+            g_ik_arms.bone_s_up[hand]  = s_up;
+            g_ik_arms.bone_i_side[hand] = i_side;
+            g_ik_arms.bone_det_sign[hand] = det_sign;
+            g_ik_arms.has_bone_axes[hand] = true;
+
+            // Compute angle between PlayAll's live bar_local and our derived neutral matrix.
+            const float tr = cols[0].x * n_cols[0].x + cols[0].y * n_cols[0].y + cols[0].z * n_cols[0].z
+                           + cols[1].x * n_cols[1].x + cols[1].y * n_cols[1].y + cols[1].z * n_cols[1].z
+                           + cols[2].x * n_cols[2].x + cols[2].y * n_cols[2].y + cols[2].z * n_cols[2].z;
+            const float ang_deg = std::acos(std::clamp(0.5f * (tr - 1.0f), -1.0f, 1.0f)) * 57.2957795f;
+            static constexpr char kAxisCh[3] = {'X', 'Y', 'Z'};
+            Log::Line("[ik_arms] %s bone basis from bar_local: det=%.2f c0=(%.2f,%.2f,%.2f) c1=(%.2f,%.2f,%.2f) c2=(%.2f,%.2f,%.2f) -> fwd=%c%c up=%c%c bar_vs_neutral=%.1f deg",
+                      hand == 0 ? "L" : "R", det,
+                      cols[0].x, cols[0].y, cols[0].z,
+                      cols[1].x, cols[1].y, cols[1].z,
+                      cols[2].x, cols[2].y, cols[2].z,
+                      s_fwd > 0 ? '+' : '-', kAxisCh[i_fwd],
+                      s_up  > 0 ? '+' : '-', kAxisCh[i_up],
+                      ang_deg);
         }
+
+        const float* r_n = g_ik_arms.bone_r_n[hand];
         // R_target_cam = R_dc * R_n
         float r_tc[9]{};
         for (int r = 0; r < 3; ++r) {
@@ -2721,11 +2861,38 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
         }
         return;
     }
-    const Quat q_bar = Mat34ToQuat(bar_local);
-    const Quat q_ctrl_bone = Mat34ToQuat(bone_mat);
+    float bar_rot_pos[12]{};
+    float bone_rot_pos[12]{};
+    std::memcpy(bar_rot_pos, bar_local, sizeof(bar_rot_pos));
+    std::memcpy(bone_rot_pos, bone_mat, sizeof(bone_rot_pos));
+    const bool neg_det = (g_ik_arms.bone_det_sign[hand] < 0.0f);
+    const int side_c = g_ik_arms.bone_i_side[hand];
+    if (neg_det) {
+        for (int r = 0; r < 3; ++r) {
+            bar_rot_pos[r * 4 + side_c]  = -bar_rot_pos[r * 4 + side_c];
+            bone_rot_pos[r * 4 + side_c] = -bone_rot_pos[r * 4 + side_c];
+        }
+    }
+    const Quat q_bar = Mat34ToQuat(bar_rot_pos);
+    const Quat q_ctrl_bone = Mat34ToQuat(bone_rot_pos);
     const Quat out_q = QuatSlerp(q_bar, q_ctrl_bone, blend);
     float out_r[9]{};
     QuatToMat3(out_q, out_r);
+    if (neg_det) {
+        for (int r = 0; r < 3; ++r) {
+            out_r[r * 3 + side_c] = -out_r[r * 3 + side_c];
+        }
+    }
+    if (blend > 0.5f && g_ik_arms.free_log_count[hand] < 8
+        && (g_ik_arms.last_free_log_tick[hand] == 0 || now - g_ik_arms.last_free_log_tick[hand] >= 1000)) {
+        g_ik_arms.last_free_log_tick[hand] = now;
+        ++g_ik_arms.free_log_count[hand];
+        const float qdot = std::fabs(q_bar.x * out_q.x + q_bar.y * out_q.y + q_bar.z * out_q.z + q_bar.w * out_q.w);
+        const float bar_vs_out_deg = 2.0f * std::acos(std::clamp(qdot, 0.0f, 1.0f)) * 57.2957795f;
+        Log::Line("[ik_arms] %s free-hand: q_delta=(%.3f,%.3f,%.3f,%.3f) bar_vs_out=%.1f deg blend=%.2f neg_det=%d",
+                  hand == 0 ? "L" : "R", q_delta_cam.x, q_delta_cam.y, q_delta_cam.z, q_delta_cam.w,
+                  bar_vs_out_deg, blend, neg_det ? 1 : 0);
+    }
 
     const Vec3 out_p{
         bar_pos.x + (ctrl_wrist_pos.x - bar_pos.x) * blend,
@@ -2745,14 +2912,14 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
               + out_r[r * 3 + 2] * bar_local[c * 4 + 2];
         }
     }
-    // Extract true anatomical forward & dorsal-up axes directly from the rendered hand bone out_r:
-    //   L: fwd = +col0, up = +col2;  R: fwd = -col0, up = -col2.
-    if (hand == 0) {
-        g_ik_arms.hand_anat_fwd[0] = { out_r[0],  out_r[3],  out_r[6]};
-        g_ik_arms.hand_anat_up[0]  = { out_r[2],  out_r[5],  out_r[8]};
-    } else {
-        g_ik_arms.hand_anat_fwd[1] = {-out_r[0], -out_r[3], -out_r[6]};
-        g_ik_arms.hand_anat_up[1]  = {-out_r[2], -out_r[5], -out_r[8]};
+    // Extract true anatomical forward & dorsal-up axes directly from out_r using the derived bone basis.
+    {
+        const int ifwd = g_ik_arms.bone_i_fwd[hand];
+        const float sfwd = g_ik_arms.bone_s_fwd[hand];
+        const int iup = g_ik_arms.bone_i_up[hand];
+        const float sup = g_ik_arms.bone_s_up[hand];
+        g_ik_arms.hand_anat_fwd[hand] = { sfwd * out_r[0 * 3 + ifwd], sfwd * out_r[1 * 3 + ifwd], sfwd * out_r[2 * 3 + ifwd] };
+        g_ik_arms.hand_anat_up[hand]  = { sup  * out_r[0 * 3 + iup],  sup  * out_r[1 * 3 + iup],  sup  * out_r[2 * 3 + iup]  };
     }
     g_ik_arms.hand_pose_ready[hand] = true;
     g_ik_arms.hand_world_valid[hand] = true;
@@ -3806,6 +3973,12 @@ DWORD WINAPI InitThread(LPVOID) {
     if (!hook(g_offsets.deferred_render_gbuffer_rva, reinterpret_cast<void*>(&RenderGBufferDetour),
               reinterpret_cast<void**>(&g_orig_render_gbuffer), "DeferredRenderLoop::RenderGBuffer (scene detect)")) {
         Log::Line("[hook] WARNING: RenderGBuffer scene-detect hook failed");
+    }
+    if (g_offsets.set_view_projection_rva != 0) {
+        if (hook(g_offsets.set_view_projection_rva, reinterpret_cast<void*>(&SetViewProjectionDetour),
+                 reinterpret_cast<void**>(&g_orig_set_view_projection), "ViewTransform::SetViewProjection")) {
+            g_set_view_projection = g_orig_set_view_projection;
+        }
     }
     if (!hook(g_offsets.deferred_render_loop_render_rva, reinterpret_cast<void*>(&DeferredRenderLoopRenderDetour),
               reinterpret_cast<void**>(&g_orig_drl_render), "DeferredRenderLoop::Render")) {
