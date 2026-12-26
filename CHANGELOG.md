@@ -27,6 +27,15 @@ All notable changes to TT3 VR are listed here.
 - **Analog Finger Curl (`IKLeftIndex..IKRightPinky`)**: hands open by default off the bars; analog Grip curls Middle/Ring/Pinky (and lightly Index) and analog Trigger curls Index, while gripping the bars restores the game's exact lever pose and finger IK weights untouched (~95 ms snap blend, forgiving grab radius).
 - **Auto Arm Calibration Prompt & Removal of Simple VR Boxes**: switching to `IN-GAME TRACKED` (or first launch in that mode without a saved calibration) automatically opens the arm-length calibration prompt; Simple VR Boxes mode and `VrHandsRenderer` drawing path are removed entirely.
 
+## [0.4.7] - 2026-12-26
+
+### Fixed
+- **Startup crash / cinema mode fix (v0.4.6 regression)**: restored the proven v0.4.5 `IDXGISwapChain::Present` startup hook. In v0.4.6, the new DXGI factory hook called `CreateDXGIFactory1` with the wrong signature, causing an access violation on startup that left the game in flat cinema mode or crashed.
+
+### Kept from v0.4.6
+- Independent ARMS / steering settings (only auto-linked if not set manually), launcher presets change only listed keys, VR menu presets no longer change AA, launcher `Config.json` fix respects `GameAntiAliasing`, every `TT3VR.ini` key has a description, launcher Performance 0.95 button and 0.25 sharpen fallback, one-time `Config.json` backup with restore on uninstall, direct AA reapply (`GameAaBounce=1` for old method), right-hand twist deadzone hysteresis, 3-frame return to dual stereo after menus, and third-person camera restore with `[stereo3p]` diagnostics.
+- Visual defaults unchanged: RenderScale 1.00, Sharpen 0.25, 72 Hz, AutoQuality 0, arms on bars by default (`ArmMode=ingame`). Recommended Virtual Desktop codec: **H.264+ (400-500 Mbps)**.
+
 ## [0.4.6] - 2026-12-25
 
 - **Third-person stereo**: the game's camera position is now restored right after each eye is rendered, so the chase camera never sees an eye-offset position. Added [stereo3p] log lines for diagnosis.
