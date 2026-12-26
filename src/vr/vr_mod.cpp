@@ -3603,110 +3603,24 @@ HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* pSwapChain, UINT SyncInt
     return hr;
 }
 
-// Present hook without a dummy D3D11 device.
-// Creating a dummy device loads (and later unloads) the NVIDIA shader compiler nvgpucomp64.dll,
-// which raced the game's startup anti-cheat module checksum on 24 Dec (crash at TT3.exe+0xA361E2).
-// Instead, hook IDXGIFactory::CreateSwapChain / IDXGIFactory2::CreateSwapChainForHwnd through a
-// plain DXGI factory (no D3D device) and hook Present from the game's own swapchain when it is created.
-using PFN_CreateSwapChain = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
-using PFN_CreateSwapChainForHwnd = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*, HWND, const void*, const void*, IDXGIOutput*, void**);
-PFN_CreateSwapChain g_orig_create_swapchain = nullptr;
-PFN_CreateSwapChainForHwnd g_orig_create_swapchain_hwnd = nullptr;
-std::atomic<bool> g_present_hooked{false};
-std::mutex g_present_hook_mutex;
+// Startup Present hook: the proven v0.4.5 path (dummy D3D11 device -> swapchain vtable -> hook Present).
+// v0.4.6 replaced this with a DXGI factory hook, but it called CreateDXGIFactory1 through a
+// CreateDXGIFactory2-style signature (flags, riid, out). riid became 0 and the IID pointer was passed
+// as the output pointer, so DXGI wrote into read-only .rdata: access violation at startup, the init
+// thread died, Present was never hooked and the game stayed in cinema mode (26 Dec 2026).
+bool HookDxgiSwapChainPresent() {
+    for (int i = 0; i < 100 && !GetModuleHandleW(L"d3d11.dll"); ++i) {
+        Sleep(50);
+    }
+    Sleep(500);
 
-bool HookPresentFromSwapChain(IDXGISwapChain* sc, const char* why) {
-    if (!sc || g_present_hooked.load()) return g_present_hooked.load();
-    std::lock_guard<std::mutex> lk(g_present_hook_mutex);
-    if (g_present_hooked.load()) return true;
-    void** vtable = *reinterpret_cast<void***>(sc);
-    void* present_addr = vtable[8];
-    const MH_STATUS c = MH_CreateHook(present_addr, reinterpret_cast<void*>(&PresentDetour),
-                                      reinterpret_cast<void**>(&g_orig_present));
-    if ((c != MH_OK && c != MH_ERROR_ALREADY_CREATED) || MH_EnableHook(present_addr) != MH_OK) {
-        Log::Line("[dx11] ERROR: failed to hook IDXGISwapChain::Present at %p (%s)", present_addr, why);
-        return false;
-    }
-    g_present_hooked.store(true);
-    Log::Line("[dx11] SUCCESS: hooked IDXGISwapChain::Present at %p (%s, no dummy D3D11 device)", present_addr, why);
-    return true;
-}
-
-HRESULT STDMETHODCALLTYPE CreateSwapChainDetour(IDXGIFactory* self, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** out) {
-    const HRESULT hr = g_orig_create_swapchain(self, dev, desc, out);
-    if (SUCCEEDED(hr) && out && *out) HookPresentFromSwapChain(*out, "game CreateSwapChain");
-    return hr;
-}
-
-HRESULT STDMETHODCALLTYPE CreateSwapChainForHwndDetour(void* self, IUnknown* dev, HWND hwnd, const void* desc,
-                                                      const void* fs, IDXGIOutput* restrict_out, void** out) {
-    const HRESULT hr = g_orig_create_swapchain_hwnd(self, dev, hwnd, desc, fs, restrict_out, out);
-    if (SUCCEEDED(hr) && out && *out) HookPresentFromSwapChain(reinterpret_cast<IDXGISwapChain*>(*out), "game CreateSwapChainForHwnd");
-    return hr;
-}
-
-bool HookDxgiSwapChainCreation() {
-    for (int i = 0; i < 100 && !GetModuleHandleW(L"dxgi.dll"); ++i) Sleep(50);
-    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
-    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
-    if (!dxgi) {
-        Log::Line("[dx11] ERROR: dxgi.dll not loaded");
-        return false;
-    }
-    using CreateFactory1Fn = HRESULT(WINAPI*)(UINT, REFIID, void**);
-    auto create1 = reinterpret_cast<CreateFactory1Fn>(GetProcAddress(dxgi, "CreateDXGIFactory1"));
-    IDXGIFactory* factory = nullptr;
-    HRESULT hr = E_FAIL;
-    if (create1) hr = create1(0, __uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory));
-    if ((!factory) ) {
-        using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
-        auto create0 = reinterpret_cast<CreateFactoryFn>(GetProcAddress(dxgi, "CreateDXGIFactory"));
-        if (create0) hr = create0(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory));
-    }
-    if (FAILED(hr) || !factory) {
-        Log::Line("[dx11] ERROR: CreateDXGIFactory failed hr=0x%08X", static_cast<unsigned>(hr));
-        return false;
-    }
-    void** vt = *reinterpret_cast<void***>(factory);
-    void* create_sc = vt[10];  // IDXGIFactory::CreateSwapChain
-    bool ok = false;
-    if (MH_CreateHook(create_sc, reinterpret_cast<void*>(&CreateSwapChainDetour),
-                      reinterpret_cast<void**>(&g_orig_create_swapchain)) == MH_OK
-        && MH_EnableHook(create_sc) == MH_OK) {
-        ok = true;
-        Log::Line("[dx11] Hooked IDXGIFactory::CreateSwapChain at %p", create_sc);
-    } else {
-        Log::Line("[dx11] WARNING: could not hook IDXGIFactory::CreateSwapChain");
-    }
-    // IDXGIFactory2::CreateSwapChainForHwnd is vtable slot 15.
-    static const GUID kIID_IDXGIFactory2 = {0x50c83a1c, 0xe072, 0x4c48, {0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}};
-    void* factory2 = nullptr;
-    if (SUCCEEDED(factory->QueryInterface(kIID_IDXGIFactory2, &factory2)) && factory2) {
-        void** vt2 = *reinterpret_cast<void***>(factory2);
-        void* create_hwnd = vt2[15];
-        if (create_hwnd != create_sc
-            && MH_CreateHook(create_hwnd, reinterpret_cast<void*>(&CreateSwapChainForHwndDetour),
-                             reinterpret_cast<void**>(&g_orig_create_swapchain_hwnd)) == MH_OK
-            && MH_EnableHook(create_hwnd) == MH_OK) {
-            ok = true;
-            Log::Line("[dx11] Hooked IDXGIFactory2::CreateSwapChainForHwnd at %p", create_hwnd);
-        }
-        reinterpret_cast<IUnknown*>(factory2)->Release();
-    }
-    factory->Release();
-    return ok;
-}
-
-// Fallback only: the old dummy-device path, used late (after startup) if the game's swapchain
-// was created before our factory hook and Present was never seen.
-bool HookDxgiSwapChainPresentDummy() {
-    if (g_present_hooked.load()) return true;
     HWND hwnd = CreateWindowExW(0, L"STATIC", L"TT3VRDummy", WS_OVERLAPPEDWINDOW,
                                 0, 0, 8, 8, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!hwnd) {
         Log::Line("[dx11] ERROR: CreateWindowExW failed");
         return false;
     }
+
     DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferCount = 1;
     sd.BufferDesc.Width = 8;
@@ -3717,6 +3631,7 @@ bool HookDxgiSwapChainPresentDummy() {
     sd.SampleDesc.Count = 1;
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
     IDXGISwapChain* dummy_sc = nullptr;
     ID3D11Device* dummy_dev = nullptr;
     ID3D11DeviceContext* dummy_ctx = nullptr;
@@ -3725,24 +3640,37 @@ bool HookDxgiSwapChainPresentDummy() {
         nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
         nullptr, 0, D3D11_SDK_VERSION,
         &sd, &dummy_sc, &dummy_dev, &fl, &dummy_ctx);
+
     if (FAILED(hr) || !dummy_sc) {
         Log::Line("[dx11] ERROR: D3D11CreateDeviceAndSwapChain dummy failed hr=0x%08X", static_cast<unsigned>(hr));
         DestroyWindow(hwnd);
         return false;
     }
-    const bool ok = HookPresentFromSwapChain(dummy_sc, "late fallback dummy device");
+
+    void** vtable = *reinterpret_cast<void***>(dummy_sc);
+    void* present_addr = vtable[8];
+
     dummy_sc->Release();
     if (dummy_ctx) dummy_ctx->Release();
     if (dummy_dev) dummy_dev->Release();
     DestroyWindow(hwnd);
-    return ok;
+
+    if (MH_CreateHook(present_addr, reinterpret_cast<void*>(&PresentDetour),
+                      reinterpret_cast<void**>(&g_orig_present)) != MH_OK
+        || MH_EnableHook(present_addr) != MH_OK) {
+        Log::Line("[dx11] ERROR: failed to hook IDXGISwapChain::Present at %p", present_addr);
+        return false;
+    }
+
+    Log::Line("[dx11] SUCCESS: hooked IDXGISwapChain::Present at %p (alongside ReShade dxgi.dll)", present_addr);
+    return true;
 }
 
 DWORD WINAPI InitThread(LPVOID) {
     g_exe_dir = GetExeDir();
     Log::Open(g_exe_dir + L"\\TT3VR.log");
     InstallCrashDiagnostics(g_exe_dir);
-    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.4.6: Dual-Stereo, 72 Hz Sweet Spot, Free/Static Arms, Animated Hands, Telemetry Haptics) ===");
+    Log::Line("=== TT3 VR — Native OpenXR + DX11 Mod (v0.4.7: Dual-Stereo, 72 Hz Sweet Spot, Free/Static Arms, Animated Hands, Telemetry Haptics) ===");
 
     g_cfg = LoadOrCreateVrConfig(g_exe_dir + L"\\TT3VR.ini");
     // When AutoSwitchVrMode=1, start in 2D Cinema Quad (VR camera OFF) until riding gameplay loads!
@@ -3895,17 +3823,7 @@ DWORD WINAPI InitThread(LPVOID) {
         g_input.InstallXInputHooks();
     }
 
-    HookDxgiSwapChainCreation();
-    // Late fallback: if the game created its swapchain before the factory hook was installed,
-    // Present is still unhooked. Wait well past startup (and the anti-cheat module scan) before
-    // using the old dummy-device path.
-    for (int i = 0; i < 300 && !g_present_hooked.load(); ++i) Sleep(100);
-    if (!g_present_hooked.load()) {
-        Log::Line("[dx11] Present not hooked via swapchain creation after 30 s; using late dummy-device fallback");
-        HookDxgiSwapChainPresentDummy();
-    } else {
-        Log::Line("[dx11] Present hook path: game swapchain creation (no dummy D3D11 device used)");
-    }
+    HookDxgiSwapChainPresent();
     return 0;
 }
 
