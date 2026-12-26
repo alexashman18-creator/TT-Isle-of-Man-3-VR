@@ -203,6 +203,7 @@ inline ResolvedFeatures VerifyOrResolveOffsets(HMODULE exe_mod, OffsetTable& off
     vc("renderer_do_update",       offsets.renderer_do_update_rva,           "48 89 5C 24 18 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41 57 48 8B EC");
     vc("init_from_camera",         offsets.init_from_camera_rva,             "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 48 8D 6C 24 A9 48 81 EC");
     vc("set_view_projection",      offsets.set_view_projection_rva,          "48 89 5C 24 08 57 48 83 EC 20 49 8B F8 48 8B D9 E8 ?? ?? ?? ?? 48 8B D7");
+    vc("set_projection",           offsets.set_projection_rva,               "48 89 5C 24 08 57 48 83 EC 70 0F 10 02 48 8B F9 4C 8B C1 0F 11 81 C0 00 00 00");
     vc("rebuild_frustum",          offsets.rebuild_frustum_rva,              "40 53 48 83 EC 40 F3 0F 10 81 40 04 00 00 48 8B D9 F3 0F 10 89 44 04 00");
 
     // Helmet carry & native rider arm IK

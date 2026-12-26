@@ -38,6 +38,7 @@ namespace {
 using DoUpdateFn = int(__fastcall*)(void*, void*, unsigned);
 using InitFromCameraFn = void(__fastcall*)(void*, const void*, const void*, const void*);
 using SetViewProjectionFn = void(__fastcall*)(void*, const float*, const float*);
+using SetProjectionFn = void(__fastcall*)(void*, const float*);
 using RebuildFrustumFn = void(__fastcall*)(void*);
 using HelmetPlacementFn = int(__fastcall*)(void*);
 using ActorSetWorldMatrixFn = void(__fastcall*)(void*, const float*);
@@ -61,7 +62,8 @@ using GraphicOptionsApplyFn = void(__fastcall*)(void* graphic_options);
 DoUpdateFn g_orig_do_update = nullptr;
 InitFromCameraFn g_orig_init_from_camera = nullptr;
 SetViewProjectionFn g_set_view_projection = nullptr;
-SetViewProjectionFn g_orig_set_view_projection = nullptr;
+SetProjectionFn g_set_projection = nullptr;
+SetProjectionFn g_orig_set_projection = nullptr;
 RebuildFrustumFn g_rebuild_frustum = nullptr;
 using IKHandUpdateTargetFn = void(__fastcall*)(void*, const float*);
 using IKSolve2BonesFn = void(__fastcall*)(void*, void*, void*, const float*, float*, bool, float, const float*);
@@ -1197,7 +1199,7 @@ void FlushPlayAllRenderLayer() {
     }
 }
 
-void __fastcall SetViewProjectionDetour(void* transform_ptr, const float* view_mat, const float* proj_mat) {
+void __fastcall SetProjectionDetour(void* transform_ptr, const float* proj_mat) {
     if (!t_in_our_set_vp && t_in_drl_pass && g_vr_camera_enabled.load()
         && g_dual_view_ptr != 0 && proj_mat != nullptr
         && reinterpret_cast<std::uintptr_t>(transform_ptr) == (g_dual_view_ptr + g_offsets.view_transform)) {
@@ -1205,14 +1207,15 @@ void __fastcall SetViewProjectionDetour(void* transform_ptr, const float* view_m
         const int eye = (t_current_eye == 1) ? 1 : 0;
         float p_in[16]{};
         if (SafeRead(reinterpret_cast<std::uintptr_t>(proj_mat), p_in)) {
-            static int s_svp_logs[2] = {0, 0};
-            if (s_svp_logs[tp] < 6) {
-                ++s_svp_logs[tp];
-                Log::Line("[stereo3p] SetViewProjection inside DRL (tp=%d eye=%d gbuf=%d): inP=(%.4f,%.4f,%.4f,%.4f,p11=%.4f,p14=%.2f,p15=%.2f)",
+            static int s_sp_logs[2] = {0, 0};
+            if (s_sp_logs[tp] < 6) {
+                ++s_sp_logs[tp];
+                Log::Line("[stereo3p] SetProjection inside DRL (tp=%d eye=%d gbuf=%d): inP=(%.4f,%.4f,%.4f,%.4f,p11=%.4f,p14=%.2f,p15=%.2f)",
                           tp, eye, g_gbuffer_seen_this_frame.load() ? 1 : 0,
                           p_in[0], p_in[2], p_in[5], p_in[6], p_in[11], p_in[14], p_in[15]);
             }
-            // If the engine overwrites the main ViewContext with a 3D perspective projection during DRL,
+            // If the engine overwrites the main ViewContext with a 3D perspective projection during DRL
+            // (third-person chase camera resets projection to symmetric origP before RenderGBuffer!),
             // preserve our asymmetric OpenXR FOV so the eyes never diverge into a double image.
             if (p_in[14] < -0.5f && g_override_proj.load() && g_dual_views[eye].valid) {
                 float fixed_proj[16]{};
@@ -1224,15 +1227,15 @@ void __fastcall SetViewProjectionDetour(void* transform_ptr, const float* view_m
                 static int s_guard_logs[2] = {0, 0};
                 if (s_guard_logs[tp] < 4) {
                     ++s_guard_logs[tp];
-                    Log::Line("[stereo3p] Guarded main ViewContext projection in DRL (tp=%d eye=%d): (%.4f,%.4f) -> (%.4f,%.4f)",
+                    Log::Line("[stereo3p] Guarded SetProjection in DRL (tp=%d eye=%d): (%.4f,%.4f) -> (%.4f,%.4f)",
                               tp, eye, p_in[0], p_in[2], fixed_proj[0], fixed_proj[2]);
                 }
-                g_orig_set_view_projection(transform_ptr, view_mat, fixed_proj);
+                g_orig_set_projection(transform_ptr, fixed_proj);
                 return;
             }
         }
     }
-    g_orig_set_view_projection(transform_ptr, view_mat, proj_mat);
+    g_orig_set_projection(transform_ptr, proj_mat);
 }
 
 void __fastcall RenderGBufferDetour(void* self, void* rl, const void* rci, const void* vis_mode, bool b) {
@@ -1246,12 +1249,40 @@ void __fastcall RenderGBufferDetour(void* self, void* rl, const void* rci, const
     if (t_in_drl_pass && g_vr_camera_enabled.load() && g_dual_view_ptr != 0) {
         const int tp = g_dual_is_third_person ? 1 : 0;
         const int eye = (t_current_eye == 1) ? 1 : 0;
+        float vp[16]{};
+        if (SafeRead(g_dual_view_ptr + g_offsets.view_transform + g_offsets.transform_projection, vp)
+            && g_override_proj.load() && g_dual_views[eye].valid && vp[14] < -0.5f) {
+            float exp_proj[16]{};
+            std::memcpy(exp_proj, vp, sizeof(exp_proj));
+            ApplyOpenXrFovToProjection(exp_proj,
+                                       g_dual_views[eye].fov.angleLeft, g_dual_views[eye].fov.angleRight,
+                                       g_dual_views[eye].fov.angleUp, g_dual_views[eye].fov.angleDown,
+                                       g_cfg.fov_multiplier);
+            const float diff = std::fabs(vp[0] - exp_proj[0]) + std::fabs(vp[2] - exp_proj[2])
+                             + std::fabs(vp[5] - exp_proj[5]) + std::fabs(vp[6] - exp_proj[6]);
+            if (diff > 0.005f) {
+                static int s_direct_fix[2] = {0, 0};
+                if (s_direct_fix[tp] < 4) {
+                    ++s_direct_fix[tp];
+                    Log::Line("[stereo3p] RenderGBuffer caught direct proj overwrite (tp=%d eye=%d): (%.4f,%.4f) -> (%.4f,%.4f)",
+                              tp, eye, vp[0], vp[2], exp_proj[0], exp_proj[2]);
+                }
+                if (g_set_projection) {
+                    t_in_our_set_vp = true;
+                    g_set_projection(reinterpret_cast<void*>(g_dual_view_ptr + g_offsets.view_transform), exp_proj);
+                    t_in_our_set_vp = false;
+                } else {
+                    std::memcpy(reinterpret_cast<void*>(g_dual_view_ptr + g_offsets.view_transform + g_offsets.transform_projection),
+                                exp_proj, sizeof(exp_proj));
+                }
+                if (g_rebuild_frustum) g_rebuild_frustum(reinterpret_cast<void*>(g_dual_view_ptr));
+                std::memcpy(vp, exp_proj, sizeof(vp));
+            }
+        }
         static bool s_logged_gbuf_proj[2][2] = {{false, false}, {false, false}};
         if (!s_logged_gbuf_proj[tp][eye]) {
             s_logged_gbuf_proj[tp][eye] = true;
-            float vp[16]{};
             float veye[3]{};
-            SafeRead(g_dual_view_ptr + g_offsets.view_transform + g_offsets.transform_projection, vp);
             SafeRead(g_dual_view_ptr + g_offsets.view_eye, veye);
             Log::Line("[stereo3p] RenderGBuffer (tp=%d eye=%d): P=(%.4f,%.4f,%.4f,%.4f,p14=%.2f,p15=%.2f) eye=(%.3f,%.3f,%.3f)",
                       tp, eye, vp[0], vp[2], vp[5], vp[6], vp[14], vp[15], veye[0], veye[1], veye[2]);
@@ -2155,8 +2186,26 @@ struct NativeIkArmState {
         {1,0,0, 0,1,0, 0,0,1},
         {1,0,0, 0,1,0, 0,0,1},
     };
+    // Temporal smoothing & hemisphere continuity for free-hand pose (prevents jitter/double-cover flips).
+    bool has_smooth_free[2] = {false, false};
+    Quat smooth_out_q[2] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    Vec3 smooth_out_p[2]{};
+
+    // High-res per-second free-hand jitter telemetry (L vs R comparison).
     int free_log_count[2] = {0, 0};
     ULONGLONG last_free_log_tick[2] = {0, 0};
+    int free_calls_sec[2] = {0, 0};
+    std::uintptr_t last_self_addr[2] = {0, 0};
+    int distinct_self_sec[2] = {0, 0};
+    bool has_prev_diag[2] = {false, false};
+    Quat prev_ctrl_q[2] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    Quat prev_bar_q[2]  = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    Quat prev_out_q[2]  = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    Vec3 prev_out_p[2]{};
+    float max_ctrl_step_deg[2] = {0.0f, 0.0f};
+    float max_bar_step_deg[2]  = {0.0f, 0.0f};
+    float max_out_step_deg[2]  = {0.0f, 0.0f};
+    float max_pos_step_mm[2]   = {0.0f, 0.0f};
 
     // Latest tracked hand frame in rider model space (used by finger IK objects IKLeftIndex..IKRightPinky).
     Vec3 hand_wrist_pos[2]{};
@@ -2801,6 +2850,8 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
     // While held on the bar (blend <= 0.001), keep the game's normal animated pose untouched —
     // except when right-hand twist throttle is active, roll the right hand target directly around the grip axis!
     if (blend <= 0.001f) {
+        g_ik_arms.has_smooth_free[hand] = false;
+        g_ik_arms.has_prev_diag[hand] = false;
         g_ik_arms.hand_wrist_pos[hand] = bar_pos;
         g_ik_arms.hand_pose_ready[hand] = false;
         g_ik_arms.hand_world_valid[hand] = false;
@@ -2875,7 +2926,45 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
     }
     const Quat q_bar = Mat34ToQuat(bar_rot_pos);
     const Quat q_ctrl_bone = Mat34ToQuat(bone_rot_pos);
-    const Quat out_q = QuatSlerp(q_bar, q_ctrl_bone, blend);
+    Quat target_q = QuatSlerp(q_bar, q_ctrl_bone, blend);
+    const Vec3 target_p{
+        bar_pos.x + (ctrl_wrist_pos.x - bar_pos.x) * blend,
+        bar_pos.y + (ctrl_wrist_pos.y - bar_pos.y) * blend,
+        bar_pos.z + (ctrl_wrist_pos.z - bar_pos.z) * blend,
+    };
+
+    // Temporal quaternion hemisphere continuity + clamped smoothing (tau=26ms rot, 18ms pos; max 15 deg/frame).
+    Quat out_q = target_q;
+    Vec3 out_p = target_p;
+    if (!g_ik_arms.has_smooth_free[hand]) {
+        g_ik_arms.smooth_out_q[hand] = target_q;
+        g_ik_arms.smooth_out_p[hand] = target_p;
+        g_ik_arms.has_smooth_free[hand] = true;
+    } else {
+        Quat prev_q = g_ik_arms.smooth_out_q[hand];
+        float dot = prev_q.x * target_q.x + prev_q.y * target_q.y + prev_q.z * target_q.z + prev_q.w * target_q.w;
+        if (dot < 0.0f) {
+            dot = -dot;
+            target_q = {-target_q.x, -target_q.y, -target_q.z, -target_q.w};
+        }
+        const float ang_rad = 2.0f * std::acos(std::clamp(dot, 0.0f, 1.0f));
+        float rot_alpha = 1.0f - std::exp(-dt / 0.026f);
+        constexpr float kMaxStepRad = 15.0f * 0.0174532925f;
+        if (ang_rad > 1e-4f && ang_rad * rot_alpha > kMaxStepRad) {
+            rot_alpha = kMaxStepRad / ang_rad;
+        }
+        out_q = QuatSlerp(prev_q, target_q, rot_alpha);
+        const float pos_alpha = 1.0f - std::exp(-dt / 0.018f);
+        const Vec3& pp = g_ik_arms.smooth_out_p[hand];
+        out_p = {
+            pp.x + (target_p.x - pp.x) * pos_alpha,
+            pp.y + (target_p.y - pp.y) * pos_alpha,
+            pp.z + (target_p.z - pp.z) * pos_alpha,
+        };
+        g_ik_arms.smooth_out_q[hand] = out_q;
+        g_ik_arms.smooth_out_p[hand] = out_p;
+    }
+
     float out_r[9]{};
     QuatToMat3(out_q, out_r);
     if (neg_det) {
@@ -2883,22 +2972,55 @@ void __fastcall IKHandUpdateTargetDetour(void* self, const float* rider_inv_worl
             out_r[r * 3 + side_c] = -out_r[r * 3 + side_c];
         }
     }
-    if (blend > 0.5f && g_ik_arms.free_log_count[hand] < 8
-        && (g_ik_arms.last_free_log_tick[hand] == 0 || now - g_ik_arms.last_free_log_tick[hand] >= 1000)) {
-        g_ik_arms.last_free_log_tick[hand] = now;
-        ++g_ik_arms.free_log_count[hand];
-        const float qdot = std::fabs(q_bar.x * out_q.x + q_bar.y * out_q.y + q_bar.z * out_q.z + q_bar.w * out_q.w);
-        const float bar_vs_out_deg = 2.0f * std::acos(std::clamp(qdot, 0.0f, 1.0f)) * 57.2957795f;
-        Log::Line("[ik_arms] %s free-hand: q_delta=(%.3f,%.3f,%.3f,%.3f) bar_vs_out=%.1f deg blend=%.2f neg_det=%d",
-                  hand == 0 ? "L" : "R", q_delta_cam.x, q_delta_cam.y, q_delta_cam.z, q_delta_cam.w,
-                  bar_vs_out_deg, blend, neg_det ? 1 : 0);
-    }
 
-    const Vec3 out_p{
-        bar_pos.x + (ctrl_wrist_pos.x - bar_pos.x) * blend,
-        bar_pos.y + (ctrl_wrist_pos.y - bar_pos.y) * blend,
-        bar_pos.z + (ctrl_wrist_pos.z - bar_pos.z) * blend,
-    };
+    if (blend > 0.5f && g_ik_arms.free_log_count[hand] < 10) {
+        auto qStepDeg = [](const Quat& a, const Quat& b) -> float {
+            const float d = std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+            return 2.0f * std::acos(std::clamp(d, 0.0f, 1.0f)) * 57.2957795f;
+        };
+        ++g_ik_arms.free_calls_sec[hand];
+        if (g_ik_arms.last_self_addr[hand] != self_addr) {
+            g_ik_arms.last_self_addr[hand] = self_addr;
+            ++g_ik_arms.distinct_self_sec[hand];
+        }
+        if (g_ik_arms.has_prev_diag[hand]) {
+            g_ik_arms.max_ctrl_step_deg[hand] = std::max(g_ik_arms.max_ctrl_step_deg[hand], qStepDeg(g_ik_arms.prev_ctrl_q[hand], q_ctrl_cam));
+            g_ik_arms.max_bar_step_deg[hand]  = std::max(g_ik_arms.max_bar_step_deg[hand],  qStepDeg(g_ik_arms.prev_bar_q[hand],  q_bar));
+            g_ik_arms.max_out_step_deg[hand]  = std::max(g_ik_arms.max_out_step_deg[hand],  qStepDeg(g_ik_arms.prev_out_q[hand],  out_q));
+            const float dpx = out_p.x - g_ik_arms.prev_out_p[hand].x;
+            const float dpy = out_p.y - g_ik_arms.prev_out_p[hand].y;
+            const float dpz = out_p.z - g_ik_arms.prev_out_p[hand].z;
+            const float mm = std::sqrt(dpx * dpx + dpy * dpy + dpz * dpz) * 1000.0f;
+            g_ik_arms.max_pos_step_mm[hand] = std::max(g_ik_arms.max_pos_step_mm[hand], mm);
+        }
+        g_ik_arms.prev_ctrl_q[hand] = q_ctrl_cam;
+        g_ik_arms.prev_bar_q[hand]  = q_bar;
+        g_ik_arms.prev_out_q[hand]  = out_q;
+        g_ik_arms.prev_out_p[hand]  = out_p;
+        g_ik_arms.has_prev_diag[hand] = true;
+
+        if (g_ik_arms.last_free_log_tick[hand] == 0) g_ik_arms.last_free_log_tick[hand] = now;
+        if (now - g_ik_arms.last_free_log_tick[hand] >= 1000) {
+            g_ik_arms.last_free_log_tick[hand] = now;
+            ++g_ik_arms.free_log_count[hand];
+            float orig_w = -1.0f;
+            SafeRead(self_addr + 0xB0u, orig_w);
+            const float qdot = std::fabs(q_bar.x * out_q.x + q_bar.y * out_q.y + q_bar.z * out_q.z + q_bar.w * out_q.w);
+            const float bar_vs_out_deg = 2.0f * std::acos(std::clamp(qdot, 0.0f, 1.0f)) * 57.2957795f;
+            Log::Line("[ik_arms] %s free-hand: calls=%d selfs=%d orig_w=%.2f maxStep(ctrl=%.1f bar=%.1f out=%.1f deg pos=%.1f mm) bar_vs_out=%.1f deg",
+                      hand == 0 ? "L" : "R",
+                      g_ik_arms.free_calls_sec[hand], g_ik_arms.distinct_self_sec[hand], orig_w,
+                      g_ik_arms.max_ctrl_step_deg[hand], g_ik_arms.max_bar_step_deg[hand],
+                      g_ik_arms.max_out_step_deg[hand], g_ik_arms.max_pos_step_mm[hand],
+                      bar_vs_out_deg);
+            g_ik_arms.free_calls_sec[hand] = 0;
+            g_ik_arms.distinct_self_sec[hand] = 0;
+            g_ik_arms.max_ctrl_step_deg[hand] = 0.0f;
+            g_ik_arms.max_bar_step_deg[hand] = 0.0f;
+            g_ik_arms.max_out_step_deg[hand] = 0.0f;
+            g_ik_arms.max_pos_step_mm[hand] = 0.0f;
+        }
+    }
 
     if (hand == 1) g_ik_arms.right_twist_active = false;
     g_ik_arms.hand_wrist_pos[hand] = out_p;
@@ -3974,10 +4096,11 @@ DWORD WINAPI InitThread(LPVOID) {
               reinterpret_cast<void**>(&g_orig_render_gbuffer), "DeferredRenderLoop::RenderGBuffer (scene detect)")) {
         Log::Line("[hook] WARNING: RenderGBuffer scene-detect hook failed");
     }
-    if (g_offsets.set_view_projection_rva != 0) {
-        if (hook(g_offsets.set_view_projection_rva, reinterpret_cast<void*>(&SetViewProjectionDetour),
-                 reinterpret_cast<void**>(&g_orig_set_view_projection), "ViewTransform::SetViewProjection")) {
-            g_set_view_projection = g_orig_set_view_projection;
+    g_set_projection = g_offsets.set_projection_rva ? reinterpret_cast<SetProjectionFn>(base + g_offsets.set_projection_rva) : nullptr;
+    if (g_offsets.set_projection_rva != 0) {
+        if (hook(g_offsets.set_projection_rva, reinterpret_cast<void*>(&SetProjectionDetour),
+                 reinterpret_cast<void**>(&g_orig_set_projection), "ViewTransform::SetProjection")) {
+            g_set_projection = g_orig_set_projection;
         }
     }
     if (!hook(g_offsets.deferred_render_loop_render_rva, reinterpret_cast<void*>(&DeferredRenderLoopRenderDetour),

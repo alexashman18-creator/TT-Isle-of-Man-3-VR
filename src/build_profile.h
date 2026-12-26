@@ -26,6 +26,7 @@ struct OffsetTable {
     std::uint32_t renderer_do_update_rva;
     std::uint32_t init_from_camera_rva;
     std::uint32_t set_view_projection_rva;
+    std::uint32_t set_projection_rva;
     std::uint32_t rebuild_frustum_rva;
 
     std::uint32_t renderer_split_mode;
@@ -112,6 +113,7 @@ inline constexpr BuildProfile kSteamProfile_20241212 = {
         /* renderer_do_update_rva           */ 0x0086F6C0u,
         /* init_from_camera_rva             */ 0x00C6BE40u,
         /* set_view_projection_rva          */ 0x00C65800u,
+        /* set_projection_rva               */ 0x00C65670u,
         /* rebuild_frustum_rva              */ 0x00C6C440u,
         /* renderer_split_mode              */ 0xC90u,
         /* renderer_main_view               */ 0x30u,
