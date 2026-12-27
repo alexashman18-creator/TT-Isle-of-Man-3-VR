@@ -27,6 +27,18 @@ All notable changes to TT3 VR are listed here.
 - **Analog Finger Curl (`IKLeftIndex..IKRightPinky`)**: hands open by default off the bars; analog Grip curls Middle/Ring/Pinky (and lightly Index) and analog Trigger curls Index, while gripping the bars restores the game's exact lever pose and finger IK weights untouched (~95 ms snap blend, forgiving grab radius).
 - **Auto Arm Calibration Prompt & Removal of Simple VR Boxes**: switching to `IN-GAME TRACKED` (or first launch in that mode without a saved calibration) automatically opens the arm-length calibration prompt; Simple VR Boxes mode and `VrHandsRenderer` drawing path are removed entirely.
 
+## [0.4.8] - 2026-12-27
+
+### Fixed
+- **Third-person stereo doubling**: in the chase camera the game reset the projection to its own flat, symmetric projection inside the deferred render loop, so both eyes were drawn without the per-eye OpenXR offset. The mod now hooks `ViewTransform::SetProjection` and re-checks the projection right before `RenderGBuffer`, so each eye keeps its own OpenXR projection in third person.
+
+### Kept from v0.4.7
+- The v0.4.7 startup crash / cinema mode fix (v0.4.5 `IDXGISwapChain::Present` startup hook).
+- Shipped defaults: arms on bars (`ArmMode=ingame`), `HandlebarTwistThrottle=0`, neutral calibration, 72 Hz, RenderScale 1.00, Sharpen 0.25. Recommended Virtual Desktop codec: **H.264+ (400-500 Mbps)**.
+
+### Known issue
+- With tracked arms (`ArmMode=ingame_tracked`), the right hand can spin when it is off the bars. A fix is in progress. Gripping the bars is not affected, and arms on bars (the default) is not affected.
+
 ## [0.4.7] - 2026-12-26
 
 ### Fixed
